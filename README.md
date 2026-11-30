@@ -325,6 +325,10 @@ Ideas, roughly in priority order. Contributions are welcome.
 - **Storage:** a PostgreSQL backend for multi-replica deployments. The `store.Store` interface and its contract
   tests are already in place.
 
+## License
+
+[GPL-3.0](LICENSE.md)
+
 ## Acknowledgements
 
 [KitchenOwl](https://github.com/TomBursch/kitchenowl) by Tom Bursch and contributors. This project is an

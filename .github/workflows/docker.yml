@@ -51,6 +51,7 @@ jobs:
             type=sha,format=short
           labels: |
             org.opencontainers.image.title=kitchenowl-mcp
+            org.opencontainers.image.licenses=GPL-3.0-only
             org.opencontainers.image.description=MCP server for self-hosted KitchenOwl (recipes, shopping lists, meal planner, expenses)
 
       - name: Build${{ github.event_name != 'pull_request' && ' and push' || '' }}
