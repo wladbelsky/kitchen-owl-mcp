@@ -57,6 +57,9 @@ OAuth (`internal/oauth`):
   `refresh_token` (rotation: the old token is consumed atomically). Both access and refresh tokens are opaque
   random values; only their SHA-256 hashes are stored.
 - **`/oauth/revoke`:** ends the whole grant. When the grant owns the LLT, it calls `DELETE /api/auth` with that LLT, which deletes it upstream.
+- **Sign-in page CSP:** `form-action` must include the client's redirect origin. Chrome applies `form-action`
+  to the redirect that follows the login POST; with only `'self'` the 302 to `https://claude.ai/api/mcp/auth_callback`
+  is silently blocked (the user sees nothing, and a second click fails the CSRF check). This was reproduced in Chromium.
 - **Janitor** (runs hourly):
   - deletes expired codes and tokens;
   - finds grants that have no tokens left and are older than 1 hour ("stale"), revokes their LLTs, and deletes them.

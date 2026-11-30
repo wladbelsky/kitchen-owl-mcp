@@ -47,9 +47,17 @@ type loginPage struct {
 
 type errorPage struct{ Message string }
 
-func securityHeaders(w http.ResponseWriter) {
+// securityHeaders sets a strict CSP. redirectOrigin is added to form-action:
+// browsers (Chrome) also apply form-action to the redirect that follows a form
+// POST, so without it the final redirect back to the client (e.g.
+// https://claude.ai/api/mcp/auth_callback) is silently blocked.
+func securityHeaders(w http.ResponseWriter, redirectOrigin string) {
+	formAction := "'self'"
+	if redirectOrigin != "" {
+		formAction += " " + redirectOrigin
+	}
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action "+formAction+"; frame-ancestors 'none'; base-uri 'none'")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -57,7 +65,7 @@ func securityHeaders(w http.ResponseWriter) {
 }
 
 func (s *Server) renderError(w http.ResponseWriter, status int, msg string) {
-	securityHeaders(w)
+	securityHeaders(w, "")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_ = templates.ExecuteTemplate(w, "error.html", errorPage{Message: msg})
@@ -165,15 +173,17 @@ func (s *Server) authorizeGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) renderLogin(w http.ResponseWriter, status int, p loginPage) {
+	redirectOrigin := ""
 	if u, err := url.Parse(p.Req.RedirectURI); err == nil {
 		p.RedirectHost = u.Host
+		redirectOrigin = u.Scheme + "://" + u.Host // validated against the allow-list
 	}
 	// show the KitchenOwl host only if it is a public-looking name, not an
 	// internal Docker service name like "kitchenowl:8080"
 	if u, err := url.Parse(s.cfg.KitchenOwl.BaseURL()); err == nil && strings.Contains(u.Hostname(), ".") {
 		p.KitchenOwl = u.Host
 	}
-	securityHeaders(w)
+	securityHeaders(w, redirectOrigin)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if err := templates.ExecuteTemplate(w, "login.html", p); err != nil {
