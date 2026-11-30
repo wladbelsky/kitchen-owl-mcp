@@ -3,6 +3,7 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -109,7 +110,7 @@ func TestToolList(t *testing.T) {
 		"add_items_to_shopping_list", "remove_items_from_shopping_list", "add_recipe_to_shopping_list",
 		"create_shopping_list", "get_suggested_items", "get_meal_plan", "plan_recipe", "unplan_recipe",
 		"get_recipe_suggestions", "list_expenses", "add_expense", "delete_expense", "list_expense_categories",
-		"get_expense_balances", "get_expense_overview",
+		"get_expense_balances", "get_expense_overview", "search_items", "get_item_options", "update_item",
 	}
 	got := map[string]*mcp.Tool{}
 	for _, tl := range res.Tools {
@@ -161,13 +162,13 @@ func TestRecipeLifecycle(t *testing.T) {
 		"ingredients": []any{
 			map[string]any{"name": "Flour", "description": "200 g"},
 			map[string]any{"name": "Milk", "description": "300 ml"},
-			map[string]any{"name": "Syrup", "optional": true},
+			map[string]any{"name": "Syrup", "optional": true, "new_item": true, "icon": "honey"},
 		},
 		"tags":              []any{"breakfast"},
 		"prep_time_minutes": 10,
 		"yields":            2,
 		"visibility":        "private",
-	})
+	})["recipe"].(map[string]any)
 	id := int(created["id"].(float64))
 	if created["visibility"] != "private" || len(created["ingredients"].([]any)) != 3 {
 		t.Fatalf("created: %v", created)
@@ -185,8 +186,8 @@ func TestRecipeLifecycle(t *testing.T) {
 
 	upd := e.call(t, "update_recipe", map[string]any{
 		"recipe_id":   id,
-		"ingredients": []any{map[string]any{"name": "Flour", "description": "250 g"}},
-	})
+		"ingredients": []any{map[string]any{"name": "flour", "description": "250 g"}},
+	})["recipe"].(map[string]any)
 	if ings := upd["ingredients"].([]any); len(ings) != 1 || ings[0].(map[string]any)["description"] != "250 g" {
 		t.Fatalf("update: %v", upd)
 	}
@@ -214,7 +215,8 @@ func TestRecipeValidation(t *testing.T) {
 		{map[string]any{"name": "X", "visibility": "secret"}, "visibility must be"},
 		{map[string]any{"name": "X", "photo_url": "file:///etc/passwd"}, "photo_url"},
 		{map[string]any{"name": "X", "yields": -1}, "negative"},
-		{map[string]any{"name": "X", "ingredients": []any{map[string]any{"name": "Egg"}, map[string]any{"name": "egg"}}}, "listed twice"},
+		{map[string]any{"name": "X", "ingredients": []any{map[string]any{"name": "Eggs"}, map[string]any{"name": "eggs"}}}, "listed twice"},
+		{map[string]any{"name": "X", "ingredients": []any{map[string]any{"name": "Kale", "new_item": true, "icon": "no_such_icon"}}}, "unknown icon"},
 	}
 	for _, c := range cases {
 		if msg := e.callErr(t, "create_recipe", c.args); !strings.Contains(msg, c.want) {
@@ -244,6 +246,14 @@ func TestImportRecipe(t *testing.T) {
 	if ings := rec["ingredients"].([]any); len(ings) != 2 {
 		t.Fatalf("duplicates must be merged: %v", ings)
 	}
+	if needs := preview["needs_choice"].([]any); len(needs) != 1 || needs[0].(map[string]any)["requested"] != "a pinch of joy" {
+		t.Fatalf("unknown ingredient must be reported: %v", preview)
+	}
+	// save=true with an unknown ingredient saves nothing
+	if out := e.call(t, "import_recipe_from_url", map[string]any{"url": "https://example.com/cake", "save": true}); out["saved"] != false || e.fake.RecipeCount() != 0 {
+		t.Fatalf("must not save with needs_choice: %v", out)
+	}
+	delete(e.fake.Scrapes["https://example.com/cake"].(map[string]any)["items"].(map[string]any), "a pinch of joy")
 	saved := e.call(t, "import_recipe_from_url", map[string]any{"url": "https://example.com/cake", "save": true, "extra_tags": []any{"dessert"}})
 	r := saved["recipe"].(map[string]any)
 	if saved["saved"] != true || r["name"] != "Cake" || r["source"] != "https://example.com/cake" || r["tags"].([]any)[0] != "dessert" {
@@ -300,9 +310,9 @@ func TestShoppingList(t *testing.T) {
 	}
 
 	r := e.call(t, "create_recipe", map[string]any{"name": "Salad", "ingredients": []any{
-		map[string]any{"name": "Lettuce", "description": "1 head"},
-		map[string]any{"name": "Croutons", "optional": true},
-	}})
+		map[string]any{"name": "Lettuce", "description": "1 head", "new_item": true, "icon": "lettuce"},
+		map[string]any{"name": "Croutons", "optional": true, "new_item": true, "icon": "bread"},
+	}})["recipe"].(map[string]any)
 	out = e.call(t, "add_recipe_to_shopping_list", map[string]any{"recipe_id": r["id"], "list_id": lid})
 	if len(out["added"].([]any)) != 1 || len(out["skipped_optional"].([]any)) != 1 {
 		t.Fatalf("recipe->list: %v", out)
@@ -315,7 +325,7 @@ func TestShoppingList(t *testing.T) {
 
 func TestMealPlanner(t *testing.T) {
 	e := newEnv(t, true)
-	r := e.call(t, "create_recipe", map[string]any{"name": "Soup"})
+	r := e.call(t, "create_recipe", map[string]any{"name": "Soup"})["recipe"].(map[string]any)
 	id := r["id"]
 	e.call(t, "plan_recipe", map[string]any{"recipe_id": id, "date": "2026-03-02"})
 	e.call(t, "plan_recipe", map[string]any{"recipe_id": id, "date": "2026-03-10"})
@@ -425,5 +435,132 @@ func TestUnauthorizedIsExplained(t *testing.T) {
 	e := &env{session: cs}
 	if msg := e.callErr(t, "list_households", nil); !strings.Contains(msg, "reconnect") {
 		t.Fatalf("got %q", msg)
+	}
+}
+
+func TestCatalogMatching(t *testing.T) {
+	e := newEnv(t, true)
+
+	// colloquial name: nothing is added, the catalog item is proposed
+	out := e.call(t, "add_items_to_shopping_list", map[string]any{"items": []any{
+		map[string]any{"name": "туалетка"},
+		map[string]any{"name": "молоко", "description": "2 л"},
+	}})
+	if len(out["added"].([]any)) != 1 || out["added"].([]any)[0] != "Молоко" {
+		t.Fatalf("exact (case-insensitive) match must be added with the catalog name: %v", out)
+	}
+	needs := out["needs_choice"].([]any)
+	if len(needs) != 1 || out["hint"] == nil {
+		t.Fatalf("needs_choice: %v", out)
+	}
+	cands := needs[0].(map[string]any)["candidates"].([]any)
+	first := cands[0].(map[string]any)
+	if first["name"] != "Туалетная бумага" || first["icon"] != "toilet_paper" || first["category"] != "Гигиена" {
+		t.Fatalf("best candidate: %v", cands)
+	}
+	if id, _ := e.fake.ItemByName(e.hid, "туалетка"); id != 0 {
+		t.Fatal("no catalog item may be created for an unresolved name")
+	}
+
+	// retry with the catalog name adds the existing item
+	out = e.call(t, "add_items_to_shopping_list", map[string]any{"items": []any{map[string]any{"name": "Туалетная бумага", "description": "8 рулонов"}}})
+	if out["added"].([]any)[0] != "Туалетная бумага" || out["created_catalog_items"] != nil {
+		t.Fatalf("retry: %v", out)
+	}
+
+	// explicit creation of a new item with icon and category
+	out = e.call(t, "add_items_to_shopping_list", map[string]any{"items": []any{
+		map[string]any{"name": "Кокосовое молоко", "new_item": true, "icon": "coconut_milk", "category": "молочные продукты"},
+	}})
+	created := out["created_catalog_items"].([]any)[0].(map[string]any)
+	if created["icon"] != "coconut_milk" || created["category"] != "Молочные продукты" {
+		t.Fatalf("created: %v", out)
+	}
+	if _, icon := e.fake.ItemByName(e.hid, "Кокосовое молоко"); icon != "coconut_milk" {
+		t.Fatalf("icon not stored: %q", icon)
+	}
+	if msg := e.callErr(t, "add_items_to_shopping_list", map[string]any{"items": []any{
+		map[string]any{"name": "Сыр", "new_item": true, "icon": "chese"},
+	}}); !strings.Contains(msg, "unknown icon") || !strings.Contains(msg, "cheese") {
+		t.Fatalf("invalid icon: %q", msg)
+	}
+	if msg := e.callErr(t, "add_items_to_shopping_list", map[string]any{"items": []any{
+		map[string]any{"name": "Сыр", "new_item": true, "icon": "cheese", "category": "Космос"},
+	}}); !strings.Contains(msg, "unknown category") {
+		t.Fatalf("invalid category: %q", msg)
+	}
+
+	list := e.call(t, "get_shopping_list", nil)
+	if n := len(list["items"].([]any)); n != 3 {
+		t.Fatalf("list should hold Молоко, Туалетная бумага, Кокосовое молоко: %v", list)
+	}
+
+	// recipes: unknown ingredient => nothing saved
+	res := e.call(t, "create_recipe", map[string]any{"name": "Омлет", "ingredients": []any{
+		map[string]any{"name": "яйцо", "description": "3 шт"},
+		map[string]any{"name": "Молоко", "description": "50 мл"},
+	}})
+	if res["saved"] != false || e.fake.RecipeCount() != 0 {
+		t.Fatalf("recipe must not be saved: %v", res)
+	}
+	if c := res["needs_choice"].([]any)[0].(map[string]any)["candidates"].([]any)[0].(map[string]any); c["name"] != "Яйца" {
+		t.Fatalf("яйцо -> Яйца expected: %v", res)
+	}
+	res = e.call(t, "create_recipe", map[string]any{"name": "Омлет", "ingredients": []any{
+		map[string]any{"name": "Яйца", "description": "3 шт"},
+		map[string]any{"name": "молоко", "description": "50 мл"},
+	}})
+	ings := res["recipe"].(map[string]any)["ingredients"].([]any)
+	if res["saved"] != true || ings[1].(map[string]any)["name"] != "Молоко" || ings[0].(map[string]any)["icon"] != "eggs" {
+		t.Fatalf("recipe with canonical names: %v", res)
+	}
+}
+
+func TestItemTools(t *testing.T) {
+	e := newEnv(t, true)
+	out := e.call(t, "search_items", map[string]any{"queries": []any{"туалетка", "Молоко", "xyzzy"}})
+	rs := out["results"].([]any)
+	if rs[0].(map[string]any)["candidates"].([]any)[0].(map[string]any)["name"] != "Туалетная бумага" {
+		t.Fatalf("search туалетка: %v", rs[0])
+	}
+	if rs[1].(map[string]any)["exact"].(map[string]any)["name"] != "Молоко" {
+		t.Fatalf("search exact: %v", rs[1])
+	}
+	if len(rs[2].(map[string]any)["candidates"].([]any)) != 0 || rs[2].(map[string]any)["exact"] != nil {
+		t.Fatalf("search nothing: %v", rs[2])
+	}
+
+	opts := e.call(t, "get_item_options", nil)
+	if len(opts["icons"].([]any)) < 400 || !strings.Contains(fmt.Sprint(opts["categories"]), "Гигиена") {
+		t.Fatalf("options: %v", opts["categories"])
+	}
+
+	// a duplicate created earlier (e.g. by an older version) gets merged away
+	e.call(t, "add_items_to_shopping_list", map[string]any{"items": []any{map[string]any{"name": "туалетка", "new_item": true}}})
+	out = e.call(t, "update_item", map[string]any{"item": "Туалетная бумага", "merge_duplicate": "туалетка"})
+	if out["merged_and_deleted"] != "туалетка" {
+		t.Fatalf("merge: %v", out)
+	}
+	if id, _ := e.fake.ItemByName(e.hid, "туалетка"); id != 0 {
+		t.Fatal("duplicate must be gone")
+	}
+	list := e.call(t, "get_shopping_list", nil)
+	if !strings.Contains(fmt.Sprint(list["items"]), "Туалетная бумага") {
+		t.Fatalf("list entry must move to the kept item: %v", list)
+	}
+
+	out = e.call(t, "update_item", map[string]any{"item": "Туалетный утёнок", "icon": "toilet_paper", "category": "Гигиена"})
+	if out["item"].(map[string]any)["icon"] != "toilet_paper" {
+		t.Fatalf("icon update: %v", out)
+	}
+	for args, want := range map[string]map[string]any{
+		"already exists":    {"item": "Молоко", "new_name": "Яйца"},
+		"nothing to change": {"item": "Молоко"},
+		"no catalog item":   {"item": "Шампанское", "icon": "milk_carton"},
+		"into itself":       {"item": "Молоко", "merge_duplicate": "молоко"},
+	} {
+		if msg := e.callErr(t, "update_item", want); !strings.Contains(msg, args) {
+			t.Errorf("want %q in %q", args, msg)
+		}
 	}
 }

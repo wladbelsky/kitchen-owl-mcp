@@ -42,6 +42,7 @@ func Register(s *mcp.Server, o Options) {
 	t.registerHouseholds(s)
 	t.registerRecipes(s)
 	t.registerShopping(s)
+	t.registerItems(s)
 	t.registerPlanner(s)
 	t.registerExpenses(s)
 }

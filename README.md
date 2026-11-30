@@ -20,6 +20,7 @@ import recipes from the web, fill your shopping list, plan the week's meals and 
 | Households | `list_households` |
 | Recipes | `list_recipes`, `search_recipes`, `get_recipe`, `create_recipe`, `update_recipe`, `delete_recipe`, `import_recipe_from_url`, `list_tags` |
 | Shopping lists | `list_shopping_lists`, `get_shopping_list`, `add_items_to_shopping_list`, `remove_items_from_shopping_list`, `add_recipe_to_shopping_list`, `create_shopping_list`, `get_suggested_items` |
+| Item catalog | `search_items`, `get_item_options`, `update_item` |
 | Meal planner | `get_meal_plan`, `plan_recipe`, `unplan_recipe`, `get_recipe_suggestions` |
 | Expenses | `list_expenses`, `add_expense`, `delete_expense`, `list_expense_categories`, `get_expense_balances`, `get_expense_overview` |
 
@@ -27,12 +28,35 @@ Every tool that works on a household takes an optional `household_id`. You can l
 only one household, or if `KITCHENOWL_DEFAULT_HOUSEHOLD` is set. Read-only and destructive tools carry the
 matching MCP annotations, so Claude asks for confirmation before deleting anything.
 
+### Item catalog
+
+KitchenOwl ships predefined items (products) for the household's language, each with an icon and a category,
+for example "Туалетная бумага" with the `toilet_paper` icon in the "Гигиена" category. Upstream silently
+creates a new, icon-less item for any name it doesn't know. Saying "add туалетка" would therefore produce a
+duplicate "туалетка" instead of using the existing item.
+
+To prevent that, shopping-list items and recipe ingredients are matched against the household catalog:
+
+| Name | What happens |
+|---|---|
+| Exact catalog name (case-insensitive, `ё` = `е`) | The existing item is used, with its icon and category. |
+| Anything else | **Nothing is written** for that name. It comes back in `needs_choice` with the closest catalog items. Claude then retries with a candidate's exact name, or creates a new item on purpose with `new_item: true`, an `icon` and optionally a `category`. A recipe is saved only once all its ingredients resolve. |
+
+Three tools support this:
+
+| Tool | Purpose |
+|---|---|
+| `search_items` | Looks up colloquial names in the catalog before adding them. |
+| `get_item_options` | Lists the 404 icons the KitchenOwl apps can render, and the household's categories. |
+| `update_item` | Renames an item, sets its icon or category, or merges a duplicate into an item: its list and recipe entries move over and the duplicate is deleted. |
+
 Example prompts:
 
 > *"Save your carbonara recipe to KitchenOwl, tag it pasta and dinner."*
 > *"Import https://example.com/best-lasagna and put it on the plan for Saturday."*
 > *"Add everything for the lasagna to my shopping list, except what's optional."*
 > *"I paid 54.20 for groceries, split it with Anna."* · *"Who owes whom?"*
+> *"Merge the 'туалетка' item into 'Туалетная бумага'."*
 
 ### Why not KitchenOwl's built-in MCP endpoint?
 
@@ -310,8 +334,7 @@ tag such as `v0.1.0`.
 
 Ideas, roughly in priority order. Contributions are welcome.
 
-- **Item & category management:** rename or merge duplicate items such as "tomato" and "Tomatoes", and set
-  item categories so lists are sorted by aisle.
+- **Category management:** create, rename and reorder item categories (shop sections).
 - **Photos:** upload images through KitchenOwl's `/api/upload`. Today only `photo_url` is supported.
 - **MCP prompts and resources:**
   - a "plan my week" prompt that combines suggestions, the planner and the shopping list;

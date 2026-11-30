@@ -28,7 +28,8 @@ import (
 
 // Instructions are sent to MCP clients on initialization.
 const Instructions = `Tools for a self-hosted KitchenOwl instance (recipes, shopping lists, meal planner, expenses).
-- Recipes: ingredients are {name, description} where name is a short item name ("Flour") and description holds the quantity ("200 g"). Instructions go into the Markdown description.
+- Items (shopping-list entries and recipe ingredients) come from the household's item catalog: KitchenOwl's predefined products in the household language, with icons and categories. Use catalog names exactly (e.g. "Туалетная бумага", not "туалетка"); translate colloquial names with search_items. When a tool answers with needs_choice, pick a fitting candidate, or create a new item with new_item=true and a matching icon (get_item_options lists icons).
+- Recipes: ingredients are {name, description} where name is the catalog item ("Мука"/"Flour") and description holds the quantity ("200 g"). Instructions go into the Markdown description.
 - Search before creating to avoid duplicate recipes. update_recipe replaces ingredient/tag lists when given.
 - Most tools accept household_id; it can be omitted when the user has one household.
 - Ask for confirmation before delete_recipe or delete_expense.`

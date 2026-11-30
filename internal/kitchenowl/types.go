@@ -68,11 +68,21 @@ type Category struct {
 type Item struct {
 	ID          int       `json:"id"`
 	Name        string    `json:"name"`
+	Icon        string    `json:"icon"`
+	Default     bool      `json:"default"`
 	Description string    `json:"description"`
 	Optional    bool      `json:"optional"`
 	CategoryID  *int      `json:"category_id"`
 	Category    *Category `json:"category"`
 	CreatedAt   Millis    `json:"created_at"`
+}
+
+// ItemUpdate is the body of the update-item request. Nil fields are left unchanged.
+type ItemUpdate struct {
+	Name        *string `json:"name,omitempty"`
+	Icon        *string `json:"icon,omitempty"`
+	CategoryID  *int    `json:"-"`
+	MergeItemID *int    `json:"merge_item_id,omitempty"`
 }
 
 // Recipe is a KitchenOwl recipe (full representation).
