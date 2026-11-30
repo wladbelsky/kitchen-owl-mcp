@@ -1,0 +1,78 @@
+# Example: KitchenOwl + kitchenowl-mcp (+ optional Caddy for automatic HTTPS).
+#
+#   cp .env.example .env   # fill in domains and secrets
+#   docker compose up -d                     # you already have a reverse proxy
+#   docker compose --profile caddy up -d     # let Caddy obtain TLS certificates
+#
+# claude.ai connects from the internet, so the MCP server must be reachable via
+# public HTTPS (MCP_PUBLIC_URL). KitchenOwl itself can stay private: the MCP
+# server talks to it over the internal Docker network.
+
+name: kitchenowl
+
+services:
+  kitchenowl:
+    image: tombursch/kitchenowl:latest
+    restart: unless-stopped
+    environment:
+      JWT_SECRET_KEY: ${KITCHENOWL_JWT_SECRET:?set KITCHENOWL_JWT_SECRET in .env}
+      FRONT_URL: https://${KITCHENOWL_DOMAIN:-kitchenowl.example.com}
+    volumes:
+      - kitchenowl_data:/data
+    # remove if Caddy (below) or your own proxy publishes KitchenOwl
+    ports:
+      - "8080:8080"
+
+  kitchenowl-mcp:
+    image: ghcr.io/wladbelsky/kitchen-owl-mcp:latest
+    restart: unless-stopped
+    depends_on:
+      - kitchenowl
+    environment:
+      # Internal URL of the KitchenOwl *web* container (it proxies /api).
+      KITCHENOWL_URL: http://kitchenowl:8080
+      # --- OAuth for claude.ai / Claude apps / Claude Code ---
+      MCP_PUBLIC_URL: https://${MCP_DOMAIN:-mcp.example.com}
+      MCP_SECRET_KEY: ${MCP_SECRET_KEY:?set MCP_SECRET_KEY in .env (openssl rand -hex 32)}
+      # Optional: only these KitchenOwl usernames may connect (comma separated)
+      OAUTH_ALLOWED_USERS: ${OAUTH_ALLOWED_USERS:-}
+      # --- Optional static token for Claude Code / scripts ---
+      MCP_API_TOKEN: ${MCP_API_TOKEN:-}
+      KITCHENOWL_TOKEN: ${KITCHENOWL_TOKEN:-}
+      # Behind a reverse proxy: use X-Forwarded-For for rate limiting/logs
+      MCP_TRUST_PROXY: "true"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - mcp_data:/data
+    # remove if Caddy (below) or your own proxy publishes the MCP server
+    ports:
+      - "8081:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["caddy"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      KITCHENOWL_DOMAIN: ${KITCHENOWL_DOMAIN:-kitchenowl.example.com}
+      MCP_DOMAIN: ${MCP_DOMAIN:-mcp.example.com}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  kitchenowl_data:
+  mcp_data:
+  caddy_data:
+  caddy_config:

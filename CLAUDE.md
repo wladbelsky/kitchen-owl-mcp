@@ -1,0 +1,161 @@
+# CLAUDE.md — project notes
+
+Working notes for Claude (and humans) about **kitchenowl-mcp**: an MCP server in Go for a self-hosted
+KitchenOwl, with a built-in OAuth 2.1 authorization server so that claude.ai custom connectors can use it.
+User-facing documentation lives in README.md (English). Keep this file up to date when you learn something new.
+
+## Commands
+
+```bash
+go test -race -count=1 ./...                        # unit tests (fast, no network)
+go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest run ./...
+gofmt -l . ; go mod tidy -diff ; go vet -tags=e2e ./e2e/...
+docker compose -f deploy/docker-compose.e2e.yml up -d --wait   # real KitchenOwl on :18081
+KITCHENOWL_E2E_URL=http://localhost:18081 go test -tags=e2e -count=1 -v ./e2e/...
+docker compose -f deploy/docker-compose.e2e.yml down -v        # fresh instance = fresh onboarding
+```
+
+The e2e suite is re-runnable: if onboarding returns 403 it logs in as `e2e-admin`.
+
+## Architecture
+
+| Package | Responsibility |
+|---|---|
+| `cmd/kitchenowl-mcp` | Subcommands `serve` (default), `stdio`, `healthcheck`, `version`. Logs go to stderr. |
+| `internal/config` | Reads env vars into `Config`, validates it. `LoadFrom(mode, getenv)` is used in tests. Secrets support `*_FILE`. |
+| `internal/kitchenowl` | Thin REST client, one method per endpoint. `kofake/` is an in-memory fake server that mimics upstream quirks. |
+| `internal/tools` | All MCP tools. They receive a `ClientFunc` that returns the KitchenOwl client for the caller. Inputs are typed structs: the SDK infers the JSON schema from `json` and `jsonschema` tags, and embedded structs are flattened. Output is `any` (map), serialized to JSON text. |
+| `internal/store` | `Store` interface, AES-GCM `Sealer`, token hashing, `ParseURL`. `storetest.Run` holds the contract tests every backend must pass. `sqlite/` uses modernc.org/sqlite (pure Go), embedded migrations, `MaxOpenConns(1)`, and WAL. |
+| `internal/oauth` | Authorization server, described below. `templates/` holds the sign-in page and is embedded. |
+| `internal/server` | `/mcp` uses a Streamable HTTP handler that is **stateless**, uses JSON responses and sits behind `auth.RequireBearerToken`. Also serves PRM, `/healthz`, `/readyz`, and request logging. |
+
+### Auth flow
+
+The bearer verifier (`server.verify`) checks credentials in this order:
+
+1. **Static `MCP_API_TOKEN`:** compared in constant time. On a match, requests use `KITCHENOWL_TOKEN`.
+2. **OAuth access token:** checked with `oauth.Server.VerifyAccessToken`, which looks up the token hash, loads the
+   grant and decrypts its KitchenOwl long-lived token (LLT).
+
+The KitchenOwl token is passed to tools through `auth.TokenInfo.Extra["kitchenowl_token"]` and then
+`req.Extra.TokenInfo`.
+
+OAuth (`internal/oauth`):
+
+- **Registration:** DCR at `/oauth/register`. CIMD applies when `client_id` is an https URL; it is fetched only
+  from allow-listed, non-loopback hosts and cached for 10 minutes. A static client comes from `OAUTH_CLIENT_ID`/`OAUTH_CLIENT_SECRET`.
+- **`/oauth/authorize` GET:** validates the request, sets a CSRF cookie (HMAC-derived double submit) and renders the sign-in form.
+- **`/oauth/authorize` POST:** re-validates the hidden fields, then:
+  1. Logs in to KitchenOwl (`POST /api/auth`).
+  2. Creates an LLT (`POST /api/auth/llt`, device `MCP: <client> (<date>)`).
+  3. Logs out the temporary session.
+  4. Stores the **grant**, with the LLT sealed and `owns_token=1`.
+  5. Issues an auth code (10 minutes) and redirects with `code`, `state` and `iss`.
+
+  In token mode the user pastes their own LLT instead, and the grant gets `owns_token=0`, so that token is never revoked.
+- **`/oauth/token`:** handles `authorization_code` (PKCE S256 is mandatory; on mismatch the grant is deleted) and
+  `refresh_token` (rotation: the old token is consumed atomically). Both access and refresh tokens are opaque
+  random values; only their SHA-256 hashes are stored.
+- **`/oauth/revoke`:** ends the whole grant. When the grant owns the LLT, it calls `DELETE /api/auth` with that LLT, which deletes it upstream.
+- **Janitor** (runs hourly):
+  - deletes expired codes and tokens;
+  - finds grants that have no tokens left and are older than 1 hour ("stale"), revokes their LLTs, and deletes them.
+
+## KitchenOwl API facts and quirks
+
+Verified against backend v128 (commit fce44b6e, 2026-11-30) and the e2e suite.
+
+**Conventions**
+
+- **Which URL to use:** `KITCHENOWL_URL` must be HTTP serving `/api`, i.e. the single image or the web container
+  on :8080. The backend-only image on :5000 speaks **uwsgi**, not HTTP.
+- **Auth:** `Authorization: Bearer <jwt>`. Access JWTs last 15 minutes; LLTs never expire (`expires_delta=False`) until they are deleted.
+- **Errors** are plain text (`Request invalid`, `Request unauthorized`, …), sometimes `{"msg": ...}`. `errorMessage()` handles both and drops HTML bodies.
+- **Dates** are epoch **milliseconds**. Naive datetimes are serialized as if they were UTC.
+- **DELETE** endpoints read arguments from a **JSON body**; a GET's arguments come from the query string.
+- **Strict schemas:** some schemas have no `unknown=EXCLUDE`, so any extra field causes a 400. This applies to
+  `AddItemByName`, `AddExpense`, `Login` and `CreateLongLivedToken`. Send only the known fields.
+
+**Recipes**
+
+- **`POST /api/household/{h}/recipe` without `description` returns 500** (KeyError). `CreateRecipe` always sends it.
+- **`POST /api/recipe/{id}` (update):**
+  - every item needs `description` and `optional`, or the request returns 500;
+  - a given `items` list or `tags` list **replaces** the existing one.
+- **Recipe search** returns at most 10 results.
+- **Scrape:**
+  - `POST /api/household/{h}/recipe/scrape {url}` returns `{recipe, items: {originalLine: item|null}}` and saves nothing.
+  - An unsupported site returns 400 `Unsupported website`.
+  - The LLM fallback puts `items` and `tags` inside `recipe`, and tags can be strings or objects.
+
+**Planner**
+
+- **Planner dates:** upstream takes the **UTC calendar date** of `cooking_date` and stores midnight. We send
+  UTC midnight of `YYYY-MM-DD`.
+- **Unscheduled entries** have `date.min`, which serializes to `-62135596800000`; treat year < 1971 as unscheduled.
+- **Removing an entry:** `DELETE .../planner/recipe/{id}` with `{cooking_date}` removes that day's entry; without a date it removes the unscheduled entry.
+
+**Shopping lists**
+
+- `add-item-by-name` **does nothing if the item is already on the list**, even when the description differs.
+  To change the description, use `PUT /api/shoppinglist/{l}/item/{item}` with `{description}`.
+- Bulk removal is `DELETE /api/shoppinglist/{l}/items` with `{items:[{item_id}]}`. Removing an item is how it gets
+  "ticked off" (it then shows up in `recentItems`).
+- `POST /api/shoppinglist/{l}/recipeitems` takes `{items:[{id,name,description,optional}]}` and merges descriptions.
+- The default list is the first list (lowest id). The household dict also has `default_shopping_list`.
+
+**Expenses**
+
+- Listing filters are counter-intuitively named:
+  - `startAfterDate=X` means `date < X`;
+  - `endBeforeDate=X` means `date > X`;
+  - `startAfterId=X` means `id < X`.
+- Pages hold 30 expenses, newest first.
+- **`POST /api/household/{h}/expense/categories` without `color` returns 500.** Send `"color": null`. We don't
+  create categories yet (it is on the roadmap).
+- There is no balance endpoint: use `member[].expense_balance` from `GET /api/household/{id}`.
+- Overview: `GET .../expense/overview?frame=0..3&steps=N` returns `{"<stepIdx>": {by_category: {"<catId>|-1": sum}, by_subframe}}`.
+
+**Other**
+
+- **Health:** `GET /api/health/8M4F88S8ooi4sMbLBfkkV7ctWwgibW6V` (a hard-coded upstream path). The upstream image's
+  HEALTHCHECK runs `uwsgi_curl localhost:5000 …`; the image has no curl or wget.
+- **Onboarding:** `GET /api/onboarding` returns `{onboarding: bool}`. `POST /api/onboarding {username,name,password}`
+  creates the first admin and returns 403 afterwards. `POST /api/household {name}` creates a household with a "Default" list.
+- **Built-in MCP:** upstream has its own MCP endpoint at `/mcp` (`KITCHENOWL_MCP_ENABLED=true`). It accepts only Bearer
+  JWT, has no OAuth, and its web container's nginx proxies `/mcp`. That is why we use a separate (sub)domain.
+
+## Conventions and decisions
+
+- **Go version:** Go 1.26 (required by the latest modernc.org/sqlite). Go MCP SDK `github.com/modelcontextprotocol/go-sdk` v1.9.0.
+- **No CGO:** `CGO_ENABLED=0`, distroless `static:nonroot` image, `time/tzdata` embedded so `TZ` works.
+- **Tool design:**
+  - names are verbs with snake_case;
+  - descriptions say how to use KitchenOwl correctly, e.g. ingredient name vs. quantity;
+  - errors return as tool errors with actionable hints (`tools.friendly`);
+  - annotations: read-only, write and destructive are always set.
+- **Household resolution:** explicit `household_id`, then `KITCHENOWL_DEFAULT_HOUSEHOLD`, then the user's only
+  household. Otherwise the tool returns an error listing the user's households.
+- **Storage:** everything goes through `store.Store`. A new backend adds a package plus `storetest.Run` in its tests, and is wired in `server.New` via `store.ParseURL`.
+- **Comments** explain *why* (quirks, security decisions) and are written in English.
+- **Lint suppressions:** `//nolint:gosec` is used only with a reason (SSRF and redirect targets are validated before use).
+- **README:** English. This file may be extended freely.
+
+## Environment notes (Claude Code cloud sandbox)
+
+- `dockerd` is not running by default. Start it in the background (`dockerd > log 2>&1`) and Docker Hub pulls work.
+- `docker build` **fails here** because of the TLS-intercepting egress proxy (`x509: unknown authority` during
+  `go mod download`). To test the runtime stage, build the binary on the host and use a Dockerfile that just `COPY`s
+  it. The full Dockerfile is verified in the GitHub Actions `Docker` workflow.
+- `govulncheck` can't reach vuln.go.dev from the sandbox; it runs in CI.
+- `go test -coverprofile` prints `no such tool "covdata"` for packages without tests with the auto-downloaded toolchain. This is harmless.
+
+## Status / TODO
+
+- [x] v1 tools: recipes, shopping lists, meal planner, expenses (26 tools)
+- [x] OAuth 2.1 (DCR, CIMD, PKCE, refresh rotation, revoke, janitor), static token, stdio
+- [x] SQLite store behind an interface, with contract tests
+- [x] Unit tests, e2e against real KitchenOwl, CI (lint/test/e2e), multi-arch GHCR publishing, compose examples
+- [ ] Verify the claude.ai connector end-to-end against a public deployment (needs a real domain)
+- [ ] Roadmap items (see README): item/category management, photo upload, prompts/resources, external IdP, Postgres
+- [ ] Consider pinning a KitchenOwl version in the e2e matrix (currently only `latest`)

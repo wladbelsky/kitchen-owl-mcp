@@ -1,0 +1,17 @@
+# binaries
+/bin/
+/dist/
+/kitchenowl-mcp
+*.exe
+
+# local state & secrets
+.env
+*.db
+*.db-shm
+*.db-wal
+/data/
+
+# tooling
+coverage.out
+.idea/
+.vscode/

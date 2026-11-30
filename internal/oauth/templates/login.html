@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<title>Connect KitchenOwl</title>
+{{template "style"}}
+</head>
+<body>
+<main>
+  <div class="logo" aria-hidden="true">🦉</div>
+  <h1>Connect KitchenOwl</h1>
+  <p><strong>{{.Req.ClientName}}</strong> wants to manage recipes, shopping lists, meal plans and expenses in your KitchenOwl{{if .KitchenOwl}} at <strong>{{.KitchenOwl}}</strong>{{end}}.</p>
+  <p>After you sign in you will be sent back to <strong>{{.RedirectHost}}</strong>.</p>
+  {{if .Error}}<div class="error" role="alert">{{.Error}}</div>{{end}}
+
+  <form method="post" action="/oauth/authorize" autocomplete="on">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="client_id" value="{{.Req.ClientID}}">
+    <input type="hidden" name="redirect_uri" value="{{.Req.RedirectURI}}">
+    <input type="hidden" name="state" value="{{.Req.State}}">
+    <input type="hidden" name="code_challenge" value="{{.Req.CodeChallenge}}">
+    <input type="hidden" name="resource" value="{{.Req.Resource}}">
+    <input type="hidden" name="mode" value="password">
+
+    <label for="username">KitchenOwl username or e-mail</label>
+    <input id="username" name="username" type="text" value="{{.Username}}" autocomplete="username" autocapitalize="none" {{if not .TokenMode}}autofocus{{end}}>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password">
+    <p class="hint">Your password is only sent to KitchenOwl; a dedicated long-lived token is created for this connection and can be revoked any time in your KitchenOwl settings.</p>
+
+    <div class="row reverse">
+      <button type="submit" name="action" value="approve" class="primary">Sign in &amp; allow</button>
+      <button type="submit" name="action" value="deny" formnovalidate>Cancel</button>
+    </div>
+  </form>
+
+  <details {{if .TokenMode}}open{{end}}>
+    <summary>Use a long-lived token instead (OIDC / SSO accounts)</summary>
+    <form method="post" action="/oauth/authorize">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="client_id" value="{{.Req.ClientID}}">
+      <input type="hidden" name="redirect_uri" value="{{.Req.RedirectURI}}">
+      <input type="hidden" name="state" value="{{.Req.State}}">
+      <input type="hidden" name="code_challenge" value="{{.Req.CodeChallenge}}">
+      <input type="hidden" name="resource" value="{{.Req.Resource}}">
+      <input type="hidden" name="mode" value="token">
+      <label for="token">KitchenOwl long-lived token</label>
+      <input id="token" name="token" type="password" autocomplete="off">
+      <p class="hint">Create one in your KitchenOwl profile settings (long-lived tokens).</p>
+      <div class="row">
+        <button type="submit" name="action" value="approve" class="primary">Allow</button>
+      </div>
+    </form>
+  </details>
+</main>
+</body>
+</html>
