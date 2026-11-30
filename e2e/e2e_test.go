@@ -434,37 +434,37 @@ func TestCatalogRussian(t *testing.T) {
 	}
 
 	// colloquial name -> candidates, nothing created
-	out := s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{map[string]any{"name": "туалетка"}}}))
+	out := s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{map[string]any{"name": "картошка"}}}))
 	needs := out["needs_choice"].([]any)
 	if len(needs) != 1 || len(out["added"].([]any)) != 0 {
 		t.Fatalf("expected needs_choice: %v", out)
 	}
 	first := needs[0].(map[string]any)["candidates"].([]any)[0].(map[string]any)
-	if first["name"] != "Туалетная бумага" || first["icon"] != "toilet_paper" {
+	if first["name"] != "Картофель" || first["icon"] != "potato" {
 		t.Fatalf("best candidate: %v", needs)
 	}
-	if findItem("туалетка") != nil {
+	if findItem("картошка") != nil {
 		t.Fatal("unresolved name must not create an item")
 	}
 
 	// retry with the catalog name: existing item, no new one
 	before := len(items())
 	out = s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{
-		map[string]any{"name": "Туалетная бумага", "description": "8 рулонов"},
+		map[string]any{"name": "Картофель", "description": "2 кг"},
 		map[string]any{"name": "молоко"},
 	}}))
 	if len(out["added"].([]any)) != 2 || out["created_catalog_items"] != nil || len(items()) != before {
 		t.Fatalf("retry: %v", out)
 	}
 	list := s.call(t, "get_shopping_list", h)
-	if !strings.Contains(fmt.Sprint(list["items"]), "Туалетная бумага") || !strings.Contains(fmt.Sprint(list["items"]), "Молоко") {
+	if !strings.Contains(fmt.Sprint(list["items"]), "Картофель") || !strings.Contains(fmt.Sprint(list["items"]), "Молоко") {
 		t.Fatalf("list: %v", list)
 	}
 
 	// search + options
-	res := s.call(t, "search_items", with(map[string]any{"queries": []any{"туалетка", "Яйца"}}))
+	res := s.call(t, "search_items", with(map[string]any{"queries": []any{"картошка", "Яйца"}}))
 	rs := res["results"].([]any)
-	if !strings.Contains(fmt.Sprint(rs[0]), "Туалетная бумага") || rs[1].(map[string]any)["exact"] == nil {
+	if !strings.Contains(fmt.Sprint(rs[0]), "Картофель") || rs[1].(map[string]any)["exact"] == nil {
 		t.Fatalf("search_items: %v", res)
 	}
 	opts := s.call(t, "get_item_options", h)
@@ -486,12 +486,12 @@ func TestCatalogRussian(t *testing.T) {
 	}
 
 	// merge a duplicate into the catalog item
-	s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{map[string]any{"name": "туалетка", "new_item": true}}}))
-	if findItem("туалетка") == nil {
+	s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{map[string]any{"name": "картошка", "new_item": true}}}))
+	if findItem("картошка") == nil {
 		t.Fatal("duplicate should exist before merge")
 	}
-	out = s.call(t, "update_item", with(map[string]any{"item": "Туалетная бумага", "merge_duplicate": "туалетка"}))
-	if out["merged_and_deleted"] != "туалетка" || findItem("туалетка") != nil {
+	out = s.call(t, "update_item", with(map[string]any{"item": "Картофель", "merge_duplicate": "картошка"}))
+	if out["merged_and_deleted"] != "картошка" || findItem("картошка") != nil {
 		t.Fatalf("merge: %v", out)
 	}
 

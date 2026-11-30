@@ -443,7 +443,7 @@ func TestCatalogMatching(t *testing.T) {
 
 	// colloquial name: nothing is added, the catalog item is proposed
 	out := e.call(t, "add_items_to_shopping_list", map[string]any{"items": []any{
-		map[string]any{"name": "туалетка"},
+		map[string]any{"name": "картошка"},
 		map[string]any{"name": "молоко", "description": "2 л"},
 	}})
 	if len(out["added"].([]any)) != 1 || out["added"].([]any)[0] != "Молоко" {
@@ -455,16 +455,16 @@ func TestCatalogMatching(t *testing.T) {
 	}
 	cands := needs[0].(map[string]any)["candidates"].([]any)
 	first := cands[0].(map[string]any)
-	if first["name"] != "Туалетная бумага" || first["icon"] != "toilet_paper" || first["category"] != "Гигиена" {
+	if first["name"] != "Картофель" || first["icon"] != "potato" || first["category"] != "Овощи" {
 		t.Fatalf("best candidate: %v", cands)
 	}
-	if id, _ := e.fake.ItemByName(e.hid, "туалетка"); id != 0 {
+	if id, _ := e.fake.ItemByName(e.hid, "картошка"); id != 0 {
 		t.Fatal("no catalog item may be created for an unresolved name")
 	}
 
 	// retry with the catalog name adds the existing item
-	out = e.call(t, "add_items_to_shopping_list", map[string]any{"items": []any{map[string]any{"name": "Туалетная бумага", "description": "8 рулонов"}}})
-	if out["added"].([]any)[0] != "Туалетная бумага" || out["created_catalog_items"] != nil {
+	out = e.call(t, "add_items_to_shopping_list", map[string]any{"items": []any{map[string]any{"name": "Картофель", "description": "2 кг"}}})
+	if out["added"].([]any)[0] != "Картофель" || out["created_catalog_items"] != nil {
 		t.Fatalf("retry: %v", out)
 	}
 
@@ -492,7 +492,7 @@ func TestCatalogMatching(t *testing.T) {
 
 	list := e.call(t, "get_shopping_list", nil)
 	if n := len(list["items"].([]any)); n != 3 {
-		t.Fatalf("list should hold Молоко, Туалетная бумага, Кокосовое молоко: %v", list)
+		t.Fatalf("list should hold Молоко, Картофель, Кокосовое молоко: %v", list)
 	}
 
 	// recipes: unknown ingredient => nothing saved
@@ -518,10 +518,10 @@ func TestCatalogMatching(t *testing.T) {
 
 func TestItemTools(t *testing.T) {
 	e := newEnv(t, true)
-	out := e.call(t, "search_items", map[string]any{"queries": []any{"туалетка", "Молоко", "xyzzy"}})
+	out := e.call(t, "search_items", map[string]any{"queries": []any{"картошка", "Молоко", "xyzzy"}})
 	rs := out["results"].([]any)
-	if rs[0].(map[string]any)["candidates"].([]any)[0].(map[string]any)["name"] != "Туалетная бумага" {
-		t.Fatalf("search туалетка: %v", rs[0])
+	if rs[0].(map[string]any)["candidates"].([]any)[0].(map[string]any)["name"] != "Картофель" {
+		t.Fatalf("search картошка: %v", rs[0])
 	}
 	if rs[1].(map[string]any)["exact"].(map[string]any)["name"] != "Молоко" {
 		t.Fatalf("search exact: %v", rs[1])
@@ -531,26 +531,26 @@ func TestItemTools(t *testing.T) {
 	}
 
 	opts := e.call(t, "get_item_options", nil)
-	if len(opts["icons"].([]any)) < 400 || !strings.Contains(fmt.Sprint(opts["categories"]), "Гигиена") {
+	if len(opts["icons"].([]any)) < 400 || !strings.Contains(fmt.Sprint(opts["categories"]), "Овощи") {
 		t.Fatalf("options: %v", opts["categories"])
 	}
 
 	// a duplicate created earlier (e.g. by an older version) gets merged away
-	e.call(t, "add_items_to_shopping_list", map[string]any{"items": []any{map[string]any{"name": "туалетка", "new_item": true}}})
-	out = e.call(t, "update_item", map[string]any{"item": "Туалетная бумага", "merge_duplicate": "туалетка"})
-	if out["merged_and_deleted"] != "туалетка" {
+	e.call(t, "add_items_to_shopping_list", map[string]any{"items": []any{map[string]any{"name": "картошка", "new_item": true}}})
+	out = e.call(t, "update_item", map[string]any{"item": "Картофель", "merge_duplicate": "картошка"})
+	if out["merged_and_deleted"] != "картошка" {
 		t.Fatalf("merge: %v", out)
 	}
-	if id, _ := e.fake.ItemByName(e.hid, "туалетка"); id != 0 {
+	if id, _ := e.fake.ItemByName(e.hid, "картошка"); id != 0 {
 		t.Fatal("duplicate must be gone")
 	}
 	list := e.call(t, "get_shopping_list", nil)
-	if !strings.Contains(fmt.Sprint(list["items"]), "Туалетная бумага") {
+	if !strings.Contains(fmt.Sprint(list["items"]), "Картофель") {
 		t.Fatalf("list entry must move to the kept item: %v", list)
 	}
 
-	out = e.call(t, "update_item", map[string]any{"item": "Туалетный утёнок", "icon": "toilet_paper", "category": "Гигиена"})
-	if out["item"].(map[string]any)["icon"] != "toilet_paper" {
+	out = e.call(t, "update_item", map[string]any{"item": "Картофель фри", "icon": "french_fries", "category": "Заморозка"})
+	if out["item"].(map[string]any)["icon"] != "french_fries" {
 		t.Fatalf("icon update: %v", out)
 	}
 	for args, want := range map[string]map[string]any{

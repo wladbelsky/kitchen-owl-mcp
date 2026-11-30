@@ -15,17 +15,17 @@ import (
 // The household "catalog" is KitchenOwl's item list: defaults imported for the
 // household language (with icons and categories) plus items users created.
 // Upstream creates a new, icon-less item for ANY name it does not know, so a
-// colloquial name ("туалетка") silently duplicates a catalog item ("Туалетная
-// бумага"). To avoid that, names are resolved here first: an exact match is
+// colloquial name ("картошка") silently duplicates a catalog item
+// ("Картофель"). To avoid that, names are resolved here first: an exact match is
 // used as-is; otherwise nothing is written and the closest catalog items are
 // returned so the agent can pick one, or explicitly create a new item
 // (new_item=true) with an icon.
 
 // ItemSpec is how tools refer to a catalog item that may have to be created.
 type ItemSpec struct {
-	Name     string `json:"name" jsonschema:"item name exactly as in the household's catalog (in the household language), e.g. 'Туалетная бумага', not 'туалетка'. Use search_items when unsure"`
+	Name     string `json:"name" jsonschema:"item name exactly as in the household's catalog (in the household language), e.g. 'Картофель', not 'картошка'. Use search_items when unsure"`
 	NewItem  bool   `json:"new_item,omitempty" jsonschema:"set true only to create a NEW catalog item when no existing item fits (after a needs_choice answer or search_items)"`
-	Icon     string `json:"icon,omitempty" jsonschema:"icon for a new item, e.g. 'toilet_paper', 'milk', 'apple' (see get_item_options); strongly recommended with new_item"`
+	Icon     string `json:"icon,omitempty" jsonschema:"icon for a new item, e.g. 'potato', 'milk_carton', 'apple' (see get_item_options); strongly recommended with new_item"`
 	Category string `json:"category,omitempty" jsonschema:"category (shop section) name or id for a new item (see get_item_options)"`
 }
 

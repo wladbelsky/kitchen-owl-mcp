@@ -14,7 +14,7 @@ import (
 
 type searchItemsIn struct {
 	HouseholdArg
-	Queries []string `json:"queries" jsonschema:"1-20 item names to look up, e.g. ['туалетка', 'молоко 2.5%']; colloquial names are fine"`
+	Queries []string `json:"queries" jsonschema:"1-20 item names to look up, e.g. ['картошка', 'молоко 2.5%']; colloquial names are fine"`
 }
 
 type itemSearchResult struct {
@@ -53,7 +53,7 @@ func (t *toolset) registerItems(s *mcp.Server) {
 		Name: "search_items",
 		Description: "Look up names in the household's item catalog (KitchenOwl's predefined products in the household " +
 			"language, with icons and categories, plus items created by users). For each query returns the exact match " +
-			"(if any) and similar items. Use it to translate colloquial names (e.g. 'туалетка' -> 'Туалетная бумага') " +
+			"(if any) and similar items. Use it to translate colloquial names (e.g. 'картошка' -> 'Картофель') " +
 			"before adding to shopping lists or recipes.",
 		Annotations: readOnly("Search item catalog"),
 	}, handler(t, func(ctx context.Context, c *kitchenowl.Client, in searchItemsIn) (any, error) {
@@ -108,7 +108,7 @@ func (t *toolset) registerItems(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "update_item",
 		Description: "Edit a catalog item: rename it, set its icon or category, or merge a duplicate into it " +
-			"(e.g. merge 'туалетка' into 'Туалетная бумага'). Merging deletes the duplicate; confirm with the user first.",
+			"(e.g. merge 'картошка' into 'Картофель'). Merging deletes the duplicate; confirm with the user first.",
 		Annotations: destructive("Update catalog item"),
 	}, handler(t, func(ctx context.Context, c *kitchenowl.Client, in updateItemIn) (any, error) {
 		hid, err := t.household(ctx, c, in.HouseholdID)

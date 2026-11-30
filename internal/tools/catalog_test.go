@@ -7,11 +7,11 @@ import (
 
 func TestNormalize(t *testing.T) {
 	cases := map[string]string{
-		"  Туалетная   Бумага ": "туалетная бумага",
-		"Ёжик":                  "ежик",
-		"Crème fraîche":         "creme fraiche",
-		"Milch 3,5%":            "milch 3 5",
-		"Weißbier":              "weissbier",
+		"  Картофель   Фри ": "картофель фри",
+		"Ёжик":               "ежик",
+		"Crème fraîche":      "creme fraiche",
+		"Milch 3,5%":         "milch 3 5",
+		"Weißbier":           "weissbier",
 	}
 	for in, want := range cases {
 		if got := normalize(in); got != want {
@@ -26,7 +26,7 @@ func TestSimilarity(t *testing.T) {
 		return similarity(q, strings.Fields(q), n)
 	}
 	positive := [][2]string{
-		{"туалетка", "Туалетная бумага"},
+		{"картошка", "Картофель"},
 		{"яйцо", "Яйца"},
 		{"tomato", "Tomatoes"},
 		{"молоко", "Кокосовое молоко"},
@@ -37,7 +37,7 @@ func TestSimilarity(t *testing.T) {
 			t.Errorf("%q should resemble %q", p[0], p[1])
 		}
 	}
-	negative := [][2]string{{"туалетка", "Молоко"}, {"eggs", "Bread"}, {"чай", "Сок"}}
+	negative := [][2]string{{"картошка", "Молоко"}, {"eggs", "Bread"}, {"чай", "Сок"}}
 	for _, p := range negative {
 		if s := score(p[0], p[1]); s != 0 {
 			t.Errorf("%q should not resemble %q (score %d)", p[0], p[1], s)

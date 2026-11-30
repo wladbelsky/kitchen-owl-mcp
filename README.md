@@ -31,9 +31,9 @@ matching MCP annotations, so Claude asks for confirmation before deleting anythi
 ### Item catalog
 
 KitchenOwl ships predefined items (products) for the household's language, each with an icon and a category,
-for example "Туалетная бумага" with the `toilet_paper` icon in the "Гигиена" category. Upstream silently
-creates a new, icon-less item for any name it doesn't know. Saying "add туалетка" would therefore produce a
-duplicate "туалетка" instead of using the existing item.
+for example "Картофель" with the `potato` icon in the "Фрукты и овощи" category. Upstream silently
+creates a new, icon-less item for any name it doesn't know. Saying "add картошка" would therefore produce a
+duplicate "картошка" instead of using the existing item.
 
 To prevent that, shopping-list items and recipe ingredients are matched against the household catalog:
 
@@ -56,7 +56,7 @@ Example prompts:
 > *"Import https://example.com/best-lasagna and put it on the plan for Saturday."*
 > *"Add everything for the lasagna to my shopping list, except what's optional."*
 > *"I paid 54.20 for groceries, split it with Anna."* · *"Who owes whom?"*
-> *"Merge the 'туалетка' item into 'Туалетная бумага'."*
+> *"Merge the 'картошка' item into 'Картофель'."*
 
 ### Why not KitchenOwl's built-in MCP endpoint?
 

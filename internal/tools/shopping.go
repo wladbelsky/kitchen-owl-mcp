@@ -142,7 +142,7 @@ func (t *toolset) registerShopping(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "add_items_to_shopping_list",
 		Description: "Add items to a shopping list (default list unless list_id is given). Names must be catalog items " +
-			"of the household (in its language, with icons), e.g. 'Туалетная бумага' rather than 'туалетка'. " +
+			"of the household (in its language, with icons), e.g. 'Картофель' rather than 'картошка'. " +
 			"Names not found in the catalog are NOT added; they come back in needs_choice with similar catalog " +
 			"items: retry with a candidate's exact name, or with new_item=true and an icon to create a new item. " +
 			"Items already on the list get their description updated when a new one is given.",
