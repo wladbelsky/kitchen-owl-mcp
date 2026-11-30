@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -96,28 +97,40 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 		}))
 
 	mux := http.NewServeMux()
+	// The MCP endpoint is /mcp. The origin root is served as an alias because
+	// users often paste just "https://mcp.example.com/" into Claude; each path
+	// advertises protected resource metadata whose resource matches that URL.
+	endpoint, rootEndpoint := mcpHandler, mcpHandler
 	if !cfg.AuthDisabled {
-		opts := &auth.RequireBearerTokenOptions{}
-		if s.oauth != nil {
-			opts.ResourceMetadataURL = cfg.PublicURL + "/.well-known/oauth-protected-resource/mcp"
+		protect := func(metadataPath string) http.Handler {
+			opts := &auth.RequireBearerTokenOptions{}
+			if s.oauth != nil {
+				opts.ResourceMetadataURL = cfg.PublicURL + metadataPath
+			}
+			return auth.RequireBearerToken(s.verify, opts)(mcpHandler)
 		}
-		mcpHandler = auth.RequireBearerToken(s.verify, opts)(mcpHandler)
+		endpoint = protect("/.well-known/oauth-protected-resource/mcp")
+		rootEndpoint = protect("/.well-known/oauth-protected-resource")
 	} else {
 		log.Warn("authentication is DISABLED (MCP_AUTH_DISABLED=true): anyone who can reach this server can use your KitchenOwl account")
 	}
-	mux.Handle("/mcp", mcpHandler)
+	mux.Handle("/mcp", endpoint)
+	mux.Handle("POST /{$}", rootEndpoint)
+	mux.Handle("DELETE /{$}", rootEndpoint)
 
 	if s.oauth != nil {
-		prm := auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
-			Resource:               cfg.ResourceURL(),
-			AuthorizationServers:   []string{cfg.PublicURL},
-			ScopesSupported:        []string{oauth.Scope},
-			BearerMethodsSupported: []string{"header"},
-			ResourceName:           "KitchenOwl",
-			ResourceDocumentation:  "https://github.com/wladbelsky/kitchen-owl-mcp",
-		})
-		mux.Handle("/.well-known/oauth-protected-resource", prm)
-		mux.Handle("/.well-known/oauth-protected-resource/mcp", prm)
+		prm := func(resource string) http.Handler {
+			return auth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+				Resource:               resource,
+				AuthorizationServers:   []string{cfg.PublicURL},
+				ScopesSupported:        []string{oauth.Scope},
+				BearerMethodsSupported: []string{"header"},
+				ResourceName:           "KitchenOwl",
+				ResourceDocumentation:  "https://github.com/wladbelsky/kitchen-owl-mcp",
+			})
+		}
+		mux.Handle("/.well-known/oauth-protected-resource/mcp", prm(cfg.ResourceURL()))
+		mux.Handle("/.well-known/oauth-protected-resource", prm(cfg.PublicURL+"/"))
 		s.oauth.Register(mux)
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -125,6 +138,10 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger, version stri
 	})
 	mux.HandleFunc("GET /readyz", s.handleReady)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Accept"), "text/event-stream") { // MCP client opening a stream
+			rootEndpoint.ServeHTTP(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = fmt.Fprintf(w, "kitchenowl-mcp %s\nMCP endpoint: %s/mcp\n", version, cfg.PublicURL)
 	})
