@@ -1,0 +1,108 @@
+name: Docker
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  image:
+    name: Build${{ github.event_name != 'pull_request' && ' & publish' || '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=pr
+            type=sha,format=short
+          labels: |
+            org.opencontainers.image.title=kitchenowl-mcp
+            org.opencontainers.image.licenses=GPL-3.0-only
+            org.opencontainers.image.description=MCP server for self-hosted KitchenOwl (recipes, shopping lists, meal planner, expenses)
+
+      - name: Build${{ github.event_name != 'pull_request' && ' and push' || '' }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: mode=max
+          sbom: true
+
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+  smoke:
+    name: Smoke test image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Build (amd64, load)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: kitchenowl-mcp:smoke
+          build-args: VERSION=smoke
+          cache-from: type=gha
+      - name: Run
+        run: |
+          docker run --rm kitchenowl-mcp:smoke version
+          docker run -d --name mcp -p 8080:8080 \
+            -e KITCHENOWL_URL=http://127.0.0.1:9 \
+            -e MCP_PUBLIC_URL=http://localhost:8080 \
+            -e MCP_SECRET_KEY=smoke-test-secret-smoke-test-secret-0123 \
+            kitchenowl-mcp:smoke
+          for i in $(seq 1 20); do
+            if curl -fs http://localhost:8080/healthz; then break; fi; sleep 1
+          done
+          curl -fs http://localhost:8080/.well-known/oauth-authorization-server | grep -q '"issuer":"http://localhost:8080"'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/mcp)" = "401"
+          docker exec mcp /usr/local/bin/kitchenowl-mcp healthcheck
+          docker logs mcp

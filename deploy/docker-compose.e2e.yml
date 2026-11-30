@@ -1,0 +1,19 @@
+# Throw-away KitchenOwl for end-to-end tests (CI and local):
+#   docker compose -f deploy/docker-compose.e2e.yml up -d --wait
+#   KITCHENOWL_E2E_URL=http://localhost:18081 go test -tags=e2e ./e2e/...
+#   docker compose -f deploy/docker-compose.e2e.yml down -v
+name: kitchenowl-mcp-e2e
+
+services:
+  kitchenowl:
+    image: ${KITCHENOWL_IMAGE:-tombursch/kitchenowl:latest}
+    environment:
+      JWT_SECRET_KEY: e2e-not-a-secret
+    ports:
+      - "18081:8080"
+    healthcheck:
+      # same probe as the upstream image, just more frequent
+      test: ["CMD-SHELL", "uwsgi_curl localhost:5000 /api/health/8M4F88S8ooi4sMbLBfkkV7ctWwgibW6V || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30

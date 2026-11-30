@@ -1,0 +1,32 @@
+{{define "style"}}
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --text:#1f1d1a; --muted:#6b675f; --border:#e2dfd8; --accent:#c2652a; --accent-text:#fff; --error-bg:#fdecea; --error:#9b2c1f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#191816; --card:#24221f; --text:#eeebe5; --muted:#a8a399; --border:#3a3733; --accent:#e07b3c; --accent-text:#1a1208; --error-bg:#3b1f1a; --error:#f3a597; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px;
+         background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { width:100%; max-width:400px; background:var(--card); border:1px solid var(--border); border-radius:14px; padding:28px; }
+  h1 { font-size:20px; margin:0 0 6px; }
+  p { margin:0 0 14px; color:var(--muted); }
+  p strong { color:var(--text); }
+  label { display:block; font-size:13px; font-weight:600; margin:14px 0 6px; }
+  input[type=text], input[type=password] { width:100%; padding:10px 12px; border:1px solid var(--border); border-radius:8px;
+         background:transparent; color:var(--text); font:inherit; }
+  input:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  .row { display:flex; gap:10px; margin-top:22px; }
+  .row.reverse { flex-direction:row-reverse; }
+  button { flex:1; padding:11px; border-radius:8px; border:1px solid var(--border); font:inherit; font-weight:600; cursor:pointer;
+           background:transparent; color:var(--text); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-text); }
+  .error { background:var(--error-bg); color:var(--error); padding:10px 12px; border-radius:8px; margin:14px 0 0; }
+  details { margin-top:18px; border-top:1px solid var(--border); padding-top:12px; }
+  summary { cursor:pointer; color:var(--muted); font-size:13px; }
+  .hint { font-size:12px; margin-top:6px; }
+  .logo { font-size:28px; margin-bottom:8px; }
+</style>
+{{end}}

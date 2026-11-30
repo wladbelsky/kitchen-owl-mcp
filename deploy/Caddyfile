@@ -1,0 +1,13 @@
+# Automatic HTTPS for KitchenOwl and the MCP server.
+# Both domains must point (DNS A/AAAA) to this host, ports 80/443 open.
+
+{$KITCHENOWL_DOMAIN} {
+	reverse_proxy kitchenowl:8080
+}
+
+{$MCP_DOMAIN} {
+	# Streamable HTTP: no buffering, long-lived responses
+	reverse_proxy kitchenowl-mcp:8080 {
+		flush_interval -1
+	}
+}

@@ -1,0 +1,12 @@
+.git
+.github
+deploy
+e2e
+*.md
+!README.md
+.env
+.env.*
+*.db
+*.db-*
+/dist
+/bin

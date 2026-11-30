@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          # latest 1.26 patch release: go.mod only states the minimum, and
+          # govulncheck checks the standard library of the toolchain in use
+          go-version: "1.26.x"
+          check-latest: true
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "Not gofmt'ed:"; echo "$unformatted"; exit 1; fi
+      - name: go mod tidy
+        run: go mod tidy -diff
+      - name: go vet
+        run: go vet ./... && go vet -tags=e2e ./e2e/...
+      - uses: golangci/golangci-lint-action@v8
+        with:
+          version: latest
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          # latest 1.26 patch release: go.mod only states the minimum, and
+          # govulncheck checks the standard library of the toolchain in use
+          go-version: "1.26.x"
+          check-latest: true
+      - name: Test
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -1 >> "$GITHUB_STEP_SUMMARY"
+
+  e2e:
+    name: E2E (real KitchenOwl)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # latest release; add pinned versions here to guard against API changes
+        kitchenowl: ["tombursch/kitchenowl:latest"]
+    env:
+      KITCHENOWL_IMAGE: ${{ matrix.kitchenowl }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          # latest 1.26 patch release: go.mod only states the minimum, and
+          # govulncheck checks the standard library of the toolchain in use
+          go-version: "1.26.x"
+          check-latest: true
+      - name: Start KitchenOwl
+        run: docker compose -f deploy/docker-compose.e2e.yml up -d --wait --wait-timeout 180
+      - name: Run e2e tests
+        run: go test -tags=e2e -count=1 -v ./e2e/...
+        env:
+          KITCHENOWL_E2E_URL: http://localhost:18081
+      - name: KitchenOwl logs
+        if: failure()
+        run: docker compose -f deploy/docker-compose.e2e.yml logs --tail=200
+      - name: Stop KitchenOwl
+        if: always()
+        run: docker compose -f deploy/docker-compose.e2e.yml down -v
