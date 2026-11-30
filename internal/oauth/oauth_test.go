@@ -461,3 +461,17 @@ func TestLoginRateLimit(t *testing.T) {
 		t.Fatalf("expected 429 after many attempts, got %d", last)
 	}
 }
+
+// Chrome applies CSP form-action to the redirect after the login POST, so the
+// client's redirect origin must be allowed or the browser silently stays on the page.
+func TestLoginPageCSPAllowsRedirectOrigin(t *testing.T) {
+	h := newHarness(t, nil)
+	_, resp := h.authorize(h.register(), nil)
+	csp := resp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "form-action 'self' https://claude.ai;") {
+		t.Fatalf("CSP must allow the redirect origin in form-action: %q", csp)
+	}
+	if !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Fatalf("CSP lost frame-ancestors: %q", csp)
+	}
+}

@@ -27,7 +27,7 @@ The e2e suite is re-runnable: if onboarding returns 403 it logs in as `e2e-admin
 | `internal/tools` | All MCP tools. They receive a `ClientFunc` that returns the KitchenOwl client for the caller. Inputs are typed structs: the SDK infers the JSON schema from `json` and `jsonschema` tags, and embedded structs are flattened. Output is `any` (map), serialized to JSON text. |
 | `internal/store` | `Store` interface, AES-GCM `Sealer`, token hashing, `ParseURL`. `storetest.Run` holds the contract tests every backend must pass. `sqlite/` uses modernc.org/sqlite (pure Go), embedded migrations, `MaxOpenConns(1)`, and WAL. |
 | `internal/oauth` | Authorization server, described below. `templates/` holds the sign-in page and is embedded. |
-| `internal/server` | `/mcp` uses a Streamable HTTP handler that is **stateless**, uses JSON responses and sits behind `auth.RequireBearerToken`. Also serves PRM, `/healthz`, `/readyz`, and request logging. |
+| `internal/server` | `/mcp` (and `/` as an alias: users paste the bare domain into claude.ai, which used to return 405; each path has PRM with a matching `resource`, root → `…/`) uses a Streamable HTTP handler that is **stateless**, uses JSON responses and sits behind `auth.RequireBearerToken`. Also serves PRM, `/healthz`, `/readyz`, and request logging. |
 
 ### Auth flow
 
@@ -57,6 +57,9 @@ OAuth (`internal/oauth`):
   `refresh_token` (rotation: the old token is consumed atomically). Both access and refresh tokens are opaque
   random values; only their SHA-256 hashes are stored.
 - **`/oauth/revoke`:** ends the whole grant. When the grant owns the LLT, it calls `DELETE /api/auth` with that LLT, which deletes it upstream.
+- **Sign-in page CSP:** `form-action` must include the client's redirect origin. Chrome applies `form-action`
+  to the redirect that follows the login POST; with only `'self'` the 302 to `https://claude.ai/api/mcp/auth_callback`
+  is silently blocked (the user sees nothing, and a second click fails the CSRF check). This was reproduced in Chromium.
 - **Janitor** (runs hourly):
   - deletes expired codes and tokens;
   - finds grants that have no tokens left and are older than 1 hour ("stale"), revokes their LLTs, and deletes them.

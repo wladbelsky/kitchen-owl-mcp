@@ -92,7 +92,7 @@ already uses the `/mcp` path for its own MCP endpoint, and OAuth needs the serve
 
 ## Connecting Claude
 
-The MCP endpoint is **`https://mcp.example.com/mcp`** (Streamable HTTP).
+The MCP endpoint is **`https://mcp.example.com/mcp`** (Streamable HTTP). The bare origin `https://mcp.example.com/` works too.
 
 ### claude.ai, Claude Desktop and mobile
 
@@ -194,6 +194,7 @@ HTTP endpoints:
 | Path | Purpose |
 |---|---|
 | `/mcp` | MCP (Streamable HTTP, stateless) |
+| `/` | Alias of `/mcp` for MCP clients (POST, or GET with `Accept: text/event-stream`); otherwise an info page |
 | `/.well-known/oauth-protected-resource[/mcp]` | Protected resource metadata |
 | `/.well-known/oauth-authorization-server` | Authorization server metadata |
 | `/oauth/{register,authorize,token,revoke}` | OAuth endpoints |

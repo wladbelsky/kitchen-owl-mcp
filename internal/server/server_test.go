@@ -216,3 +216,45 @@ func TestOAuthTokenReachesTools(t *testing.T) {
 		t.Fatalf("unexpected result %+v", res.Content[0])
 	}
 }
+
+// Users often paste the bare origin into Claude; it must behave like /mcp.
+func TestRootURLAlias(t *testing.T) {
+	web, _ := setup(t, nil)
+	resp, err := http.Post(web.URL+"/", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 401 {
+		t.Fatalf("POST / status %d", resp.StatusCode)
+	}
+	if ch := resp.Header.Get("WWW-Authenticate"); !strings.Contains(ch, `resource_metadata="`+web.URL+`/.well-known/oauth-protected-resource"`) {
+		t.Fatalf("challenge %q", ch)
+	}
+	resp, err = http.Get(web.URL + "/.well-known/oauth-protected-resource")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prm map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&prm)
+	_ = resp.Body.Close()
+	if prm["resource"] != web.URL+"/" {
+		t.Fatalf("root prm %v", prm)
+	}
+
+	tr := &mcp.StreamableClientTransport{Endpoint: web.URL + "/", HTTPClient: &http.Client{Transport: bearer{apiToken, http.DefaultTransport}}}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "t", Version: "0"}, nil).Connect(context.Background(), tr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cs.Close() }()
+	if _, err := cs.ListTools(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// a browser still gets the info page
+	resp, _ = http.Get(web.URL + "/")
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "MCP endpoint") {
+		t.Fatalf("info page: %d %s", resp.StatusCode, body)
+	}
+}
