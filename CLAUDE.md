@@ -98,6 +98,31 @@ Verified against backend v128 (commit fce44b6e, 2026-11-30) and the e2e suite.
 - **Unscheduled entries** have `date.min`, which serializes to `-62135596800000`; treat year < 1971 as unscheduled.
 - **Removing an entry:** `DELETE .../planner/recipe/{id}` with `{cooking_date}` removes that day's entry; without a date it removes the unscheduled entry.
 
+**Item catalog**
+
+- **Defaults:** creating a household with `language` (or setting it later) imports about 655 default items
+  **asynchronously** (gevent). They come from `templates/l10n/<lang>.json` with icon and category from
+  `templates/attributes.json`. A household without a language has an empty catalog.
+- **Icons:** `item.icon` is a free string. Only the 404 names in the frontend's `kitchenowl/lib/item_icons.dart`
+  render; we embed that list (`internal/kitchenowl/icons.txt`, refresh it with `scripts/update-icons.sh`).
+- **Endpoints:**
+
+  | Request | Behaviour |
+  |---|---|
+  | `GET /api/household/{h}/item` | All items |
+  | `GET .../item/search?query=` | ≤11 results: prefix, contains and one-typo patterns |
+  | `POST /api/household/{h}/item {name, icon?, category?:{id}}` | 400 if the name already exists |
+  | `POST /api/item/{id} {name?, icon?, category?:{id}, merge_item_id?}` | Update; see merge below |
+  | `GET /api/household/{h}/category` | Item categories; default names have emoji prefixes, e.g. "🥛 Молочное" |
+
+- **Merge:** `merge_item_id=X` on item Y moves X's recipe and list entries to Y, merging descriptions. Y also
+  takes X's icon, category and default_key if it lacks them, and X is deleted.
+- **Upstream creates items from any unknown name:** `add-item-by-name`, recipe items and the scraper all do
+  this. That is why we resolve names first (`internal/tools/catalog.go`), as described below.
+- **Adding by id vs by name:** `PUT /shoppinglist/{l}/item/{id}` adds by id but writes **no history**, and
+  suggestions are built from history. To add an item we therefore call `add-item-by-name` with the canonical
+  catalog name.
+
 **Shopping lists**
 
 - `add-item-by-name` **does nothing if the item is already on the list**, even when the description differs.
@@ -137,6 +162,16 @@ Verified against backend v128 (commit fce44b6e, 2026-11-30) and the e2e suite.
   - descriptions say how to use KitchenOwl correctly, e.g. ingredient name vs. quantity;
   - errors return as tool errors with actionable hints (`tools.friendly`);
   - annotations: read-only, write and destructive are always set.
+- **Catalog matching** (`internal/tools/catalog.go`):
+  - **Exact match:** names are compared after normalizing (lowercase, `ё→е`, Latin diacritics folded,
+    punctuation and emoji stripped). An exact match is used directly.
+  - **No match:** the name is not written. It goes into `needs_choice`, which lists up to 5 candidates scored by
+    substring, word-stem prefix (first min(5, len−2) runes, at least 3), prefix Levenshtein ≤ 2, plus upstream
+    `/item/search` hits.
+  - **Recipes are all-or-nothing:** if any ingredient lands in `needs_choice`, the recipe is not saved.
+  - **New items:** created only with `new_item: true`. An invalid icon or category is an error that lists
+    suggestions, and it is raised before anything is written.
+  - The user chose this behaviour (return candidates) over auto-picking the closest item.
 - **Household resolution:** explicit `household_id`, then `KITCHENOWL_DEFAULT_HOUSEHOLD`, then the user's only
   household. Otherwise the tool returns an error listing the user's households.
 - **Storage:** everything goes through `store.Store`. A new backend adds a package plus `storetest.Run` in its tests, and is wired in `server.New` via `store.ParseURL`.
@@ -156,6 +191,8 @@ Verified against backend v128 (commit fce44b6e, 2026-11-30) and the e2e suite.
 ## Status / TODO
 
 - [x] v1 tools: recipes, shopping lists, meal planner, expenses (26 tools)
+- [x] Item catalog matching (needs_choice), `search_items`, `get_item_options`, `update_item` (merge), now 29 tools.
+  Verified against a real KitchenOwl with the ru catalog in e2e.
 - [x] OAuth 2.1 (DCR, CIMD, PKCE, refresh rotation, revoke, janitor), static token, stdio
 - [x] SQLite store behind an interface, with contract tests
 - [x] Unit tests, e2e against real KitchenOwl, CI (lint/test/e2e), multi-arch GHCR publishing, compose examples

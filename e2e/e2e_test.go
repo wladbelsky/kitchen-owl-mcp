@@ -202,12 +202,13 @@ func TestEndToEnd(t *testing.T) {
 		r := s.call(t, "create_recipe", with(map[string]any{
 			"name": name, "description": "1. Mix\n2. Fry",
 			"ingredients": []any{
-				map[string]any{"name": "Flour", "description": "200 g"},
-				map[string]any{"name": "Milk", "description": "300 ml"},
-				map[string]any{"name": "Maple syrup", "optional": true},
+				// this household has no language, so its catalog starts empty: create items explicitly
+				map[string]any{"name": "Flour", "description": "200 g", "new_item": true, "icon": "flour"},
+				map[string]any{"name": "Milk", "description": "300 ml", "new_item": true, "icon": "milk_carton"},
+				map[string]any{"name": "Maple syrup", "optional": true, "new_item": true, "icon": "honey"},
 			},
 			"tags": []any{"e2e", "breakfast"}, "prep_time_minutes": 5, "cook_time_minutes": 15, "time_minutes": 20, "yields": 2,
-		}))
+		}))["recipe"].(map[string]any)
 		id := r["id"]
 		if len(r["ingredients"].([]any)) != 3 || len(r["tags"].([]any)) != 2 || r["yields"].(float64) != 2 {
 			t.Fatalf("create: %v", r)
@@ -217,9 +218,9 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatalf("get: %v", got)
 		}
 		upd := s.call(t, "update_recipe", map[string]any{"recipe_id": id, "ingredients": []any{
-			map[string]any{"name": "Flour", "description": "250 g"},
-			map[string]any{"name": "Eggs", "description": "2"},
-		}, "tags": []any{"e2e"}})
+			map[string]any{"name": "flour", "description": "250 g"},
+			map[string]any{"name": "Eggs", "description": "2", "new_item": true, "icon": "eggs"},
+		}, "tags": []any{"e2e"}})["recipe"].(map[string]any)
 		if len(upd["ingredients"].([]any)) != 2 || len(upd["tags"].([]any)) != 1 || upd["description"] != "1. Mix\n2. Fry" {
 			t.Fatalf("update: %v", upd)
 		}
@@ -235,7 +236,7 @@ func TestEndToEnd(t *testing.T) {
 
 		t.Run("shopping", func(t *testing.T) {
 			add := s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{
-				map[string]any{"name": "E2E Bread " + suffix, "description": "1 loaf"},
+				map[string]any{"name": "E2E Bread " + suffix, "description": "1 loaf", "new_item": true, "icon": "bread"},
 			}}))
 			if len(add["added"].([]any)) != 1 {
 				t.Fatalf("add: %v", add)
@@ -386,4 +387,128 @@ func oauthLogin(t *testing.T, a *app) string {
 	var tok map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&tok)
 	return tok["access_token"].(string)
+}
+
+// TestCatalogRussian checks catalog matching against KitchenOwl's real Russian
+// default items (imported asynchronously when a household is created with a language).
+func TestCatalogRussian(t *testing.T) {
+	llt, _ := bootstrap(t)
+	a := startServer(t, llt)
+	s := connect(t, a, apiToken)
+	ctx := context.Background()
+	suffix := fmt.Sprint(time.Now().UnixNano())
+
+	var hh struct {
+		ID int `json:"id"`
+	}
+	if code := doJSON(t, http.MethodPost, baseURL()+"/api/household", llt, map[string]any{"name": "E2E RU " + suffix, "language": "ru"}, &hh); code != 200 {
+		t.Fatalf("create household: %d", code)
+	}
+	ko := kitchenowl.New(baseURL(), llt)
+	items := func() []kitchenowl.Item {
+		its, err := ko.Items(ctx, hh.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return its
+	}
+	deadline := time.Now().Add(90 * time.Second)
+	for len(items()) < 500 {
+		if time.Now().After(deadline) {
+			t.Fatalf("default catalog was not imported (%d items)", len(items()))
+		}
+		time.Sleep(time.Second)
+	}
+	findItem := func(name string) *kitchenowl.Item {
+		for _, it := range items() {
+			if it.Name == name {
+				return &it
+			}
+		}
+		return nil
+	}
+	h := map[string]any{"household_id": hh.ID}
+	with := func(m map[string]any) map[string]any {
+		m["household_id"] = hh.ID
+		return m
+	}
+
+	// colloquial name -> candidates, nothing created
+	out := s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{map[string]any{"name": "картошка"}}}))
+	needs := out["needs_choice"].([]any)
+	if len(needs) != 1 || len(out["added"].([]any)) != 0 {
+		t.Fatalf("expected needs_choice: %v", out)
+	}
+	first := needs[0].(map[string]any)["candidates"].([]any)[0].(map[string]any)
+	if first["name"] != "Картофель" || first["icon"] != "potato" {
+		t.Fatalf("best candidate: %v", needs)
+	}
+	if findItem("картошка") != nil {
+		t.Fatal("unresolved name must not create an item")
+	}
+
+	// retry with the catalog name: existing item, no new one
+	before := len(items())
+	out = s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{
+		map[string]any{"name": "Картофель", "description": "2 кг"},
+		map[string]any{"name": "молоко"},
+	}}))
+	if len(out["added"].([]any)) != 2 || out["created_catalog_items"] != nil || len(items()) != before {
+		t.Fatalf("retry: %v", out)
+	}
+	list := s.call(t, "get_shopping_list", h)
+	if !strings.Contains(fmt.Sprint(list["items"]), "Картофель") || !strings.Contains(fmt.Sprint(list["items"]), "Молоко") {
+		t.Fatalf("list: %v", list)
+	}
+
+	// search + options
+	res := s.call(t, "search_items", with(map[string]any{"queries": []any{"картошка", "Яйца"}}))
+	rs := res["results"].([]any)
+	if !strings.Contains(fmt.Sprint(rs[0]), "Картофель") || rs[1].(map[string]any)["exact"] == nil {
+		t.Fatalf("search_items: %v", res)
+	}
+	opts := s.call(t, "get_item_options", h)
+	cats := opts["categories"].([]any)
+	if len(cats) == 0 {
+		t.Fatalf("categories: %v", opts)
+	}
+
+	// new item with icon and category
+	newName := "Е2Е сыр " + suffix
+	out = s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{
+		map[string]any{"name": newName, "new_item": true, "icon": "cheese", "category": cats[0]},
+	}}))
+	if len(out["created_catalog_items"].([]any)) != 1 {
+		t.Fatalf("create: %v", out)
+	}
+	if it := findItem(newName); it == nil || it.Icon != "cheese" || it.Category == nil {
+		t.Fatalf("created item not stored with icon/category: %+v", it)
+	}
+
+	// merge a duplicate into the catalog item
+	s.call(t, "add_items_to_shopping_list", with(map[string]any{"items": []any{map[string]any{"name": "картошка", "new_item": true}}}))
+	if findItem("картошка") == nil {
+		t.Fatal("duplicate should exist before merge")
+	}
+	out = s.call(t, "update_item", with(map[string]any{"item": "Картофель", "merge_duplicate": "картошка"}))
+	if out["merged_and_deleted"] != "картошка" || findItem("картошка") != nil {
+		t.Fatalf("merge: %v", out)
+	}
+
+	// recipes use the catalog too
+	r := s.call(t, "create_recipe", with(map[string]any{"name": "Омлет " + suffix, "ingredients": []any{
+		map[string]any{"name": "яйцо", "description": "3 шт"},
+	}}))
+	if r["saved"] != false || !strings.Contains(fmt.Sprint(r["needs_choice"]), "Яйца") {
+		t.Fatalf("recipe needs_choice: %v", r)
+	}
+	r = s.call(t, "create_recipe", with(map[string]any{"name": "Омлет " + suffix, "ingredients": []any{
+		map[string]any{"name": "Яйца", "description": "3 шт"},
+		map[string]any{"name": "Молоко", "description": "50 мл"},
+	}}))
+	rec := r["recipe"].(map[string]any)
+	if r["saved"] != true || !strings.Contains(fmt.Sprint(rec["ingredients"]), "eggs") {
+		t.Fatalf("recipe: %v", r)
+	}
+	s.call(t, "delete_recipe", map[string]any{"recipe_id": rec["id"]})
 }

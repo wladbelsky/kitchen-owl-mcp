@@ -15,9 +15,16 @@ import (
 
 // Ingredient is a recipe ingredient as exchanged with Claude.
 type Ingredient struct {
-	Name        string `json:"name" jsonschema:"ingredient (item) name without quantity, e.g. 'Flour', 'Eggs', 'Olive oil'. Items are shared with shopping lists, so use short generic names"`
+	Name        string `json:"name" jsonschema:"ingredient = catalog item name without quantity, in the household language, e.g. 'Мука', 'Яйца' (or 'Flour', 'Eggs'). Items are shared with shopping lists; use search_items when unsure"`
 	Description string `json:"description,omitempty" jsonschema:"quantity and notes, e.g. '200 g', '2 large', '1 tbsp, chopped'"`
 	Optional    bool   `json:"optional,omitempty" jsonschema:"true if the ingredient is optional"`
+	NewItem     bool   `json:"new_item,omitempty" jsonschema:"set true only to create a NEW catalog item when no existing item fits (after a needs_choice answer)"`
+	Icon        string `json:"icon,omitempty" jsonschema:"icon for a new item (see get_item_options); in results: the item's icon"`
+	Category    string `json:"category,omitempty" jsonschema:"category name or id for a new item (see get_item_options)"`
+}
+
+func (i Ingredient) spec() ItemSpec {
+	return ItemSpec{Name: i.Name, NewItem: i.NewItem, Icon: i.Icon, Category: i.Category}
 }
 
 type recipeSummary struct {
@@ -90,7 +97,7 @@ func toRecipeOut(r *kitchenowl.Recipe) recipeOut {
 		Tags: tagNames(r.Tags), Time: r.Time, PrepTime: r.PrepTime, CookTime: r.CookTime, Yields: r.Yields,
 		Source: r.Source, Photo: r.Photo, Visibility: visibilityName(r.Visibility), Ingredients: []Ingredient{}}
 	for _, it := range r.Items {
-		o.Ingredients = append(o.Ingredients, Ingredient{Name: it.Name, Description: it.Description, Optional: it.Optional})
+		o.Ingredients = append(o.Ingredients, Ingredient{Name: it.Name, Description: it.Description, Optional: it.Optional, Icon: it.Icon})
 	}
 	for _, d := range r.PlannedCookingDates {
 		if s := formatPlannerDate(d); s != "" {
@@ -188,9 +195,6 @@ func (f recipeFields) toInput() (kitchenowl.RecipeInput, error) {
 	if in.Visibility, err = visibilityValue(f.Visibility); err != nil {
 		return in, err
 	}
-	if in.Items, err = toItemInputs(f.Ingredients); err != nil {
-		return in, err
-	}
 	if f.Tags != nil {
 		tags := make([]string, 0, len(f.Tags))
 		for _, tg := range f.Tags {
@@ -201,6 +205,70 @@ func (f recipeFields) toInput() (kitchenowl.RecipeInput, error) {
 		in.Tags = &tags
 	}
 	return in, nil
+}
+
+// ingredients resolves recipe ingredients against the household catalog. When
+// any name is unknown it returns the needs_choice entries and writes nothing;
+// otherwise it creates requested new items and returns the recipe items using
+// canonical catalog names. A nil slice means "leave ingredients unchanged".
+func (t *toolset) ingredients(ctx context.Context, c *kitchenowl.Client, hid int, in []Ingredient) (*[]kitchenowl.RecipeItemInput, []choice, []itemRef, error) {
+	if in == nil {
+		return nil, nil, nil, nil
+	}
+	k, err := loadCatalog(ctx, c, hid)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	res := make([]resolution, len(in))
+	canonical := make([]Ingredient, len(in))
+	var needs []choice
+	for i, ing := range in {
+		if strings.TrimSpace(ing.Name) == "" {
+			return nil, nil, nil, errors.New("every ingredient needs a name")
+		}
+		if res[i], err = k.resolve(ctx, ing.spec()); err != nil {
+			return nil, nil, nil, err
+		}
+		canonical[i] = ing
+		switch {
+		case res[i].choice != nil:
+			needs = append(needs, *res[i].choice)
+		case res[i].item != nil:
+			canonical[i].Name = res[i].item.Name
+		}
+	}
+	if len(needs) > 0 {
+		return nil, needs, nil, nil
+	}
+	items, err := toItemInputs(canonical) // duplicate check on canonical names, before any write
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var created []itemRef
+	for i, ing := range in {
+		if res[i].create && k.lookup(ing.Name) == nil {
+			it, err := k.create(ctx, ing.spec())
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			created = append(created, k.ref(*it))
+		}
+	}
+	return items, nil, created, nil
+}
+
+// notSaved is the result when ingredients need the agent's choice first.
+func notSaved(needs []choice) map[string]any {
+	return map[string]any{"saved": false, "needs_choice": needs, "hint": choiceHint +
+		" The recipe was not saved; call again with corrected ingredient names."}
+}
+
+func savedRecipe(r *kitchenowl.Recipe, created []itemRef) map[string]any {
+	out := map[string]any{"saved": true, "recipe": toRecipeOut(r)}
+	if len(created) > 0 {
+		out["created_catalog_items"] = created
+	}
+	return out
 }
 
 // ---- registration -------------------------------------------------------------
@@ -261,8 +329,10 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "create_recipe",
 		Description: "Create a recipe in KitchenOwl. Put instructions in `description` (Markdown). " +
-			"Each ingredient is an item name plus a description holding the quantity, e.g. {name: 'Flour', description: '200 g'}. " +
-			"Check search_recipes first to avoid duplicates.",
+			"Each ingredient is a catalog item name plus a description holding the quantity, e.g. {name: 'Мука', description: '200 g'}. " +
+			"Ingredient names must exist in the household's item catalog (its language); unknown names make the call return " +
+			"needs_choice with similar items and nothing is saved: retry with exact candidate names or new_item=true + icon. " +
+			"Check search_recipes first to avoid duplicate recipes.",
 		Annotations: write("Create recipe", false),
 	}, handler(t, func(ctx context.Context, c *kitchenowl.Client, in createRecipeIn) (any, error) {
 		if strings.TrimSpace(in.Name) == "" {
@@ -276,30 +346,53 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		if err != nil {
 			return nil, err
 		}
+		items, needs, created, err := t.ingredients(ctx, c, hid, in.Ingredients)
+		if err != nil {
+			return nil, err
+		}
+		if len(needs) > 0 {
+			return notSaved(needs), nil
+		}
+		ri.Items = items
 		ri.Name = ptr(strings.TrimSpace(in.Name))
 		r, err := c.CreateRecipe(ctx, hid, ri)
 		if err != nil {
 			return nil, err
 		}
-		return toRecipeOut(r), nil
+		return savedRecipe(r, created), nil
 	}))
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "update_recipe",
 		Description: "Update a recipe. Only the given fields change, but `ingredients` and `tags` REPLACE the whole list " +
-			"when provided: call get_recipe first and send the complete, edited list.",
+			"when provided: call get_recipe first and send the complete, edited list. Ingredient names follow the same " +
+			"catalog rules as create_recipe (needs_choice => nothing changed).",
 		Annotations: write("Update recipe", true),
 	}, handler(t, func(ctx context.Context, c *kitchenowl.Client, in updateRecipeIn) (any, error) {
 		ri, err := in.toInput()
 		if err != nil {
 			return nil, err
 		}
+		var created []itemRef
+		if in.Ingredients != nil {
+			cur, err := c.Recipe(ctx, in.RecipeID)
+			if err != nil {
+				return nil, err
+			}
+			var needs []choice
+			if ri.Items, needs, created, err = t.ingredients(ctx, c, cur.HouseholdID, in.Ingredients); err != nil {
+				return nil, err
+			}
+			if len(needs) > 0 {
+				return notSaved(needs), nil
+			}
+		}
 		ri.Name = nonEmpty(strings.TrimSpace(in.Name))
 		r, err := c.UpdateRecipe(ctx, in.RecipeID, ri)
 		if err != nil {
 			return nil, err
 		}
-		return toRecipeOut(r), nil
+		return savedRecipe(r, created), nil
 	}))
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -316,7 +409,9 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "import_recipe_from_url",
 		Description: "Import a recipe from a web page using KitchenOwl's scraper. By default returns a preview " +
-			"(name, ingredients, instructions) without saving; set save=true to store it directly.",
+			"(name, ingredients, instructions) without saving; set save=true to store it directly. Ingredients are matched " +
+			"against the household item catalog; unmatched ones are listed in needs_choice (with save=true nothing is saved " +
+			"then: fix the names and use create_recipe).",
 		Annotations: &mcp.ToolAnnotations{Title: "Import recipe from URL", DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(true)},
 	}, handler(t, func(ctx context.Context, c *kitchenowl.Client, in importRecipeIn) (any, error) {
 		u, err := url.Parse(strings.TrimSpace(in.URL))
@@ -336,12 +431,32 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		}
 		preview := scrapedToFields(res, u.String())
 		preview.Tags = append(preview.Tags, in.ExtraTags...)
-		if !in.Save {
-			return map[string]any{"saved": false, "household_id": hid, "name": res.Recipe.Name, "recipe": preview,
-				"next_step": "review/adjust and call create_recipe, or call again with save=true"}, nil
+		k, err := loadCatalog(ctx, c, hid)
+		if err != nil {
+			return nil, err
+		}
+		needs := []choice{}
+		for i, ing := range preview.Ingredients {
+			if it := k.lookup(ing.Name); it != nil {
+				preview.Ingredients[i].Name, preview.Ingredients[i].Icon = it.Name, it.Icon
+			} else {
+				needs = append(needs, k.choiceFor(ctx, ing.Name))
+			}
+		}
+		if !in.Save || len(needs) > 0 {
+			out := map[string]any{"saved": false, "household_id": hid, "name": res.Recipe.Name, "recipe": preview,
+				"next_step": "review/adjust and call create_recipe, or call again with save=true"}
+			if len(needs) > 0 {
+				out["needs_choice"] = needs
+				out["next_step"] = "map the needs_choice ingredients to catalog items (or new_item=true + icon) and call create_recipe with the adjusted recipe"
+			}
+			return out, nil
 		}
 		ri, err := preview.toInput()
 		if err != nil {
+			return nil, err
+		}
+		if ri.Items, err = toItemInputs(preview.Ingredients); err != nil {
 			return nil, err
 		}
 		name := strings.TrimSpace(res.Recipe.Name)

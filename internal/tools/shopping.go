@@ -61,7 +61,7 @@ func (t *toolset) resolveList(ctx context.Context, c *kitchenowl.Client, a ListA
 }
 
 type newItem struct {
-	Name        string `json:"name" jsonschema:"item name, e.g. 'Milk'"`
+	ItemSpec
 	Description string `json:"description,omitempty" jsonschema:"quantity or note, e.g. '2 l', 'lactose free'"`
 }
 
@@ -141,46 +141,86 @@ func (t *toolset) registerShopping(s *mcp.Server) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "add_items_to_shopping_list",
-		Description: "Add one or more items to a shopping list (default list unless list_id is given). " +
+		Description: "Add items to a shopping list (default list unless list_id is given). Names must be catalog items " +
+			"of the household (in its language, with icons), e.g. 'Картофель' rather than 'картошка'. " +
+			"Names not found in the catalog are NOT added; they come back in needs_choice with similar catalog " +
+			"items: retry with a candidate's exact name, or with new_item=true and an icon to create a new item. " +
 			"Items already on the list get their description updated when a new one is given.",
 		Annotations: write("Add items to shopping list", true),
 	}, handler(t, func(ctx context.Context, c *kitchenowl.Client, in addItemsIn) (any, error) {
 		if len(in.Items) == 0 {
 			return nil, errors.New("items must not be empty")
 		}
-		_, l, err := t.resolveList(ctx, c, in.ListArg, 0)
+		hid, l, err := t.resolveList(ctx, c, in.ListArg, 0)
 		if err != nil {
 			return nil, err
 		}
-		onList := map[string]kitchenowl.Item{}
-		for _, it := range l.Items {
-			onList[strings.ToLower(it.Name)] = it
+		k, err := loadCatalog(ctx, c, hid)
+		if err != nil {
+			return nil, err
 		}
-		var added, updated, unchanged []string
-		for _, ni := range in.Items {
-			name, desc := strings.TrimSpace(ni.Name), strings.TrimSpace(ni.Description)
-			if name == "" {
+		// pass 1: resolve everything; invalid icons/categories abort before any write
+		res := make([]resolution, len(in.Items))
+		for i, ni := range in.Items {
+			if strings.TrimSpace(ni.Name) == "" {
+				return nil, errors.New("every item needs a name")
+			}
+			if res[i], err = k.resolve(ctx, ni.ItemSpec); err != nil {
+				return nil, err
+			}
+		}
+		// pass 2: write
+		onList := map[int]kitchenowl.Item{}
+		for _, it := range l.Items {
+			onList[it.ID] = it
+		}
+		added, created, updated, unchanged := []string{}, []itemRef{}, []string{}, []string{}
+		needs := []choice{}
+		for i, ni := range in.Items {
+			r, desc := res[i], strings.TrimSpace(ni.Description)
+			if r.choice != nil {
+				needs = append(needs, *r.choice)
 				continue
 			}
-			if existing, ok := onList[strings.ToLower(name)]; ok {
-				if desc != "" && desc != existing.Description {
-					if err := c.SetItemDescription(ctx, l.ID, existing.ID, desc); err != nil {
+			item := r.item
+			if r.create {
+				if item = k.lookup(ni.Name); item == nil { // may have been created by an earlier entry
+					if item, err = k.create(ctx, ni.ItemSpec); err != nil {
 						return nil, err
 					}
-					updated = append(updated, existing.Name)
+					created = append(created, k.ref(*item))
+				}
+			}
+			if existing, ok := onList[item.ID]; ok {
+				if desc != "" && desc != existing.Description {
+					if err := c.SetItemDescription(ctx, l.ID, item.ID, desc); err != nil {
+						return nil, err
+					}
+					existing.Description = desc
+					onList[item.ID] = existing
+					updated = append(updated, item.Name)
 				} else {
-					unchanged = append(unchanged, existing.Name)
+					unchanged = append(unchanged, item.Name)
 				}
 				continue
 			}
-			it, err := c.AddItemByName(ctx, l.ID, name, desc)
-			if err != nil {
+			// add by the canonical catalog name: unlike adding by id, this records
+			// history, which KitchenOwl uses for suggestions
+			if _, err := c.AddItemByName(ctx, l.ID, item.Name, desc); err != nil {
 				return nil, err
 			}
-			onList[strings.ToLower(it.Name)] = *it
-			added = append(added, it.Name)
+			onList[item.ID] = kitchenowl.Item{ID: item.ID, Name: item.Name, Description: desc}
+			added = append(added, item.Name)
 		}
-		return map[string]any{"list_id": l.ID, "list": l.Name, "added": added, "updated_description": updated, "already_on_list": unchanged}, nil
+		out := map[string]any{"list_id": l.ID, "list": l.Name, "added": added, "updated_description": updated, "already_on_list": unchanged}
+		if len(created) > 0 {
+			out["created_catalog_items"] = created
+		}
+		if len(needs) > 0 {
+			out["needs_choice"] = needs
+			out["hint"] = choiceHint
+		}
+		return out, nil
 	}))
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -197,7 +237,7 @@ func (t *toolset) registerShopping(s *mcp.Server) {
 		}
 		byName, byID := map[string]kitchenowl.Item{}, map[int]kitchenowl.Item{}
 		for _, it := range l.Items {
-			byName[strings.ToLower(it.Name)] = it
+			byName[normalize(it.Name)] = it
 			byID[it.ID] = it
 		}
 		ids := []int{}
@@ -211,7 +251,7 @@ func (t *toolset) registerShopping(s *mcp.Server) {
 			}
 		}
 		for _, n := range in.Names {
-			if it, ok := byName[strings.ToLower(strings.TrimSpace(n))]; ok {
+			if it, ok := byName[normalize(n)]; ok {
 				take(it)
 			} else {
 				notFound = append(notFound, n)

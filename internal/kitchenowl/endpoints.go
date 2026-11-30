@@ -130,6 +130,60 @@ func (c *Client) Tags(ctx context.Context, householdID int) ([]Tag, error) {
 	return ts, c.do(ctx, http.MethodGet, householdPath(householdID, "/tag"), nil, nil, &ts)
 }
 
+// ---- Items (the household's product catalog) -------------------------------
+
+// Items lists all items of a household (the catalog: defaults imported for the
+// household language plus user-created items).
+func (c *Client) Items(ctx context.Context, householdID int) ([]Item, error) {
+	var its []Item
+	return its, c.do(ctx, http.MethodGet, householdPath(householdID, "/item"), nil, nil, &its)
+}
+
+// SearchItems runs upstream's fuzzy item search (at most ~11 results).
+func (c *Client) SearchItems(ctx context.Context, householdID int, query string) ([]Item, error) {
+	var its []Item
+	return its, c.do(ctx, http.MethodGet, householdPath(householdID, "/item/search"), url.Values{"query": {query}}, nil, &its)
+}
+
+// CreateItem adds an item to the household catalog. Upstream answers 400 if the name exists.
+func (c *Client) CreateItem(ctx context.Context, householdID int, name, icon string, categoryID *int) (*Item, error) {
+	body := map[string]any{"name": name}
+	if icon != "" {
+		body["icon"] = icon
+	}
+	if categoryID != nil {
+		body["category"] = map[string]int{"id": *categoryID}
+	}
+	var it Item
+	return &it, c.do(ctx, http.MethodPost, householdPath(householdID, "/item"), nil, body, &it)
+}
+
+// UpdateItem changes an item. MergeItemID merges that item INTO this one: its
+// recipe and shopping-list entries move here and it is deleted upstream.
+func (c *Client) UpdateItem(ctx context.Context, id int, u ItemUpdate) (*Item, error) {
+	body := map[string]any{}
+	if u.Name != nil {
+		body["name"] = *u.Name
+	}
+	if u.Icon != nil {
+		body["icon"] = *u.Icon
+	}
+	if u.CategoryID != nil {
+		body["category"] = map[string]int{"id": *u.CategoryID}
+	}
+	if u.MergeItemID != nil {
+		body["merge_item_id"] = *u.MergeItemID
+	}
+	var it Item
+	return &it, c.do(ctx, http.MethodPost, fmt.Sprintf("/api/item/%d", id), nil, body, &it)
+}
+
+// Categories lists the household's item categories (shop sections).
+func (c *Client) Categories(ctx context.Context, householdID int) ([]Category, error) {
+	var cs []Category
+	return cs, c.do(ctx, http.MethodGet, householdPath(householdID, "/category"), nil, nil, &cs)
+}
+
 // ---- Shopping lists --------------------------------------------------------
 
 // ShoppingLists lists all shopping lists of a household including their items

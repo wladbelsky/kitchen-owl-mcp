@@ -29,6 +29,10 @@ type Server struct {
 	tags       map[int]map[string]int // household -> name -> id
 	items      map[int]map[string]int // household -> name -> id
 	itemNames  map[int]string
+	itemIcons  map[int]string
+	itemCat    map[int]int        // item -> item category id
+	itemHH     map[int]int        // item -> household
+	itemCats   map[int][]category // household -> item categories
 	lists      map[int]*list
 	planner    []*plan
 	expenses   map[int]*expense
@@ -125,6 +129,10 @@ func New() *Server {
 		tags:       map[int]map[string]int{},
 		items:      map[int]map[string]int{},
 		itemNames:  map[int]string{},
+		itemIcons:  map[int]string{},
+		itemCat:    map[int]int{},
+		itemHH:     map[int]int{},
+		itemCats:   map[int][]category{},
 		lists:      map[int]*list{},
 		expenses:   map[int]*expense{},
 		categories: map[int][]category{},
@@ -170,7 +178,48 @@ func (s *Server) AddHousehold(name string, members ...int) int {
 	s.items[id] = map[string]int{}
 	lid := s.id()
 	s.lists[lid] = &list{ID: lid, HouseholdID: id, Name: "Default"}
+	s.seedCatalog(id)
 	return id
+}
+
+// DefaultCatalog is the small item catalog every fake household starts with,
+// mimicking KitchenOwl's per-language defaults (name, icon, category).
+var DefaultCatalog = [][3]string{
+	{"Milk", "milk_carton", "Dairy"},
+	{"Bread", "bread", "Bakery"},
+	{"Eggs", "eggs", "Dairy"},
+	{"Flour", "flour", "Baking"},
+	{"Молоко", "milk_carton", "Молочные продукты"},
+	{"Яйца", "eggs", "Молочные продукты"},
+	{"Картофель", "potato", "Овощи"},
+	{"Картофель фри", "", "Заморозка"},
+}
+
+func (s *Server) seedCatalog(hid int) {
+	for _, d := range DefaultCatalog {
+		iid := s.itemID(hid, d[0])
+		s.itemIcons[iid] = d[1]
+		s.itemCat[iid] = s.itemCategory(hid, d[2])
+	}
+}
+
+func (s *Server) itemCategory(hid int, name string) int {
+	for _, c := range s.itemCats[hid] {
+		if c.Name == name {
+			return c.ID
+		}
+	}
+	id := s.id()
+	s.itemCats[hid] = append(s.itemCats[hid], category{ID: id, Name: name})
+	return id
+}
+
+// ItemByName returns the id and icon of a household item (0 if missing).
+func (s *Server) ItemByName(hid int, name string) (int, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.items[hid][strings.ToLower(strings.TrimSpace(name))]
+	return id, s.itemIcons[id]
 }
 
 // AddExpenseCategory creates an expense category.
@@ -344,6 +393,94 @@ func (s *Server) routes() http.Handler {
 		sort.Slice(out, func(i, j int) bool {
 			return out[i].(map[string]any)["name"].(string) < out[j].(map[string]any)["name"].(string)
 		})
+		js(w, out)
+	}))
+
+	// Item catalog
+	h("GET /api/household/{hid}/item", true, s.withHousehold(func(w http.ResponseWriter, r *http.Request, hh *household) {
+		js(w, s.householdItems(hh.ID))
+	}))
+	h("GET /api/household/{hid}/item/search", true, s.withHousehold(func(w http.ResponseWriter, r *http.Request, hh *household) {
+		q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("query")))
+		out := []any{}
+		for name, id := range s.items[hh.ID] {
+			if q != "" && strings.HasPrefix(name, q) && len(out) < 11 {
+				out = append(out, s.itemDict(id, "", false))
+			}
+		}
+		js(w, out)
+	}))
+	h("POST /api/household/{hid}/item", true, s.withHousehold(func(w http.ResponseWriter, r *http.Request, hh *household) {
+		var b struct {
+			Name     string `json:"name"`
+			Icon     string `json:"icon"`
+			Category *struct {
+				ID int `json:"id"`
+			} `json:"category"`
+		}
+		if !decode(w, r, &b) {
+			return
+		}
+		name := strings.TrimSpace(b.Name)
+		if _, exists := s.items[hh.ID][strings.ToLower(name)]; exists || name == "" {
+			text(w, 400, "Request invalid")
+			return
+		}
+		iid := s.itemID(hh.ID, name)
+		if b.Icon != "" {
+			s.itemIcons[iid] = b.Icon
+		}
+		if b.Category != nil {
+			s.itemCat[iid] = b.Category.ID
+		}
+		js(w, s.itemDict(iid, "", false))
+	}))
+	h("POST /api/item/{id}", true, func(w http.ResponseWriter, r *http.Request, uid int) {
+		id, _ := strconv.Atoi(r.PathValue("id"))
+		hid, ok := s.itemHH[id]
+		if !ok {
+			text(w, 404, "Requested resource not found")
+			return
+		}
+		if !contains(s.households[hid].Members, uid) {
+			text(w, 403, "Request forbidden")
+			return
+		}
+		var b struct {
+			Name     *string `json:"name"`
+			Icon     *string `json:"icon"`
+			Category *struct {
+				ID int `json:"id"`
+			} `json:"category"`
+			MergeItemID *int `json:"merge_item_id"`
+		}
+		if !decode(w, r, &b) {
+			return
+		}
+		if b.Icon != nil {
+			s.itemIcons[id] = *b.Icon
+		}
+		if b.Category != nil {
+			s.itemCat[id] = b.Category.ID
+		}
+		if b.Name != nil {
+			n := strings.TrimSpace(*b.Name)
+			if _, exists := s.items[hid][strings.ToLower(n)]; !exists {
+				delete(s.items[hid], strings.ToLower(s.itemNames[id]))
+				s.items[hid][strings.ToLower(n)] = id
+				s.itemNames[id] = n
+			}
+		}
+		if b.MergeItemID != nil && *b.MergeItemID != id && s.itemHH[*b.MergeItemID] == hid {
+			s.mergeItem(id, *b.MergeItemID)
+		}
+		js(w, s.itemDict(id, "", false))
+	})
+	h("GET /api/household/{hid}/category", true, s.withHousehold(func(w http.ResponseWriter, r *http.Request, hh *household) {
+		out := []any{}
+		for _, c := range s.itemCats[hh.ID] {
+			out = append(out, map[string]any{"id": c.ID, "name": c.Name})
+		}
 		js(w, out)
 	}))
 
@@ -667,6 +804,7 @@ func (s *Server) itemID(householdID int, name string) int {
 	id := s.id()
 	s.items[householdID][key] = id
 	s.itemNames[id] = strings.TrimSpace(name)
+	s.itemHH[id] = householdID
 	return id
 }
 
@@ -755,7 +893,61 @@ func (s *Server) recipesWhere(pred func(*recipe) bool) []any {
 }
 
 func (s *Server) itemDict(id int, desc string, optional bool) map[string]any {
-	return map[string]any{"id": id, "name": s.itemNames[id], "description": desc, "optional": optional, "category_id": nil}
+	d := map[string]any{"id": id, "name": s.itemNames[id], "description": desc, "optional": optional, "category_id": nil}
+	if icon := s.itemIcons[id]; icon != "" {
+		d["icon"] = icon
+	}
+	if cid, ok := s.itemCat[id]; ok {
+		d["category_id"] = cid
+		for _, c := range s.itemCats[s.itemHH[id]] {
+			if c.ID == cid {
+				d["category"] = map[string]any{"id": c.ID, "name": c.Name}
+			}
+		}
+	}
+	return d
+}
+
+func (s *Server) householdItems(hid int) []any {
+	var ids []int
+	for _, id := range s.items[hid] {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return s.itemNames[ids[i]] < s.itemNames[ids[j]] })
+	out := []any{}
+	for _, id := range ids {
+		out = append(out, s.itemDict(id, "", false))
+	}
+	return out
+}
+
+// mergeItem moves list and recipe references from dup to keep and deletes dup.
+func (s *Server) mergeItem(keep, dup int) {
+	for _, l := range s.lists {
+		if i := l.find(dup); i >= 0 {
+			if l.find(keep) >= 0 {
+				l.Items = append(l.Items[:i], l.Items[i+1:]...)
+			} else {
+				l.Items[i].ItemID = keep
+			}
+		}
+	}
+	for _, rc := range s.recipes {
+		for i := range rc.Items {
+			if rc.Items[i].ItemID == dup {
+				rc.Items[i].ItemID = keep
+			}
+		}
+	}
+	if s.itemIcons[keep] == "" {
+		s.itemIcons[keep] = s.itemIcons[dup]
+	}
+	hid := s.itemHH[dup]
+	delete(s.items[hid], strings.ToLower(s.itemNames[dup]))
+	delete(s.itemNames, dup)
+	delete(s.itemIcons, dup)
+	delete(s.itemCat, dup)
+	delete(s.itemHH, dup)
 }
 
 func (s *Server) listDict(l *list) map[string]any {
