@@ -19,8 +19,8 @@ type Ingredient struct {
 	Description string `json:"description,omitempty" jsonschema:"quantity and notes, e.g. '200 g', '2 large', '1 tbsp, chopped'"`
 	Optional    bool   `json:"optional,omitempty" jsonschema:"true if the ingredient is optional"`
 	NewItem     bool   `json:"new_item,omitempty" jsonschema:"set true only to create a NEW catalog item when no existing item fits (after a needs_choice answer)"`
-	Icon        string `json:"icon,omitempty" jsonschema:"icon for a new item (see get_item_options); in results: the item's icon"`
-	Category    string `json:"category,omitempty" jsonschema:"category name or id for a new item (see get_item_options)"`
+	Icon        string `json:"icon,omitempty" jsonschema:"icon (see get_item_options) for a new item, or to fill in an existing item that has none (existing icons are never replaced); in results: the item's icon"`
+	Category    string `json:"category,omitempty" jsonschema:"category name or id (see get_item_options) for a new item, or to fill in an existing item that has none"`
 }
 
 func (i Ingredient) spec() ItemSpec {
@@ -209,11 +209,13 @@ func (f recipeFields) toInput() (kitchenowl.RecipeInput, error) {
 
 // ingredients resolves recipe ingredients against the household catalog. When
 // any name is unknown it returns the needs_choice entries and writes nothing;
-// otherwise it creates requested new items and returns the recipe items using
-// canonical catalog names. A nil slice means "leave ingredients unchanged".
-func (t *toolset) ingredients(ctx context.Context, c *kitchenowl.Client, hid int, in []Ingredient) (*[]kitchenowl.RecipeItemInput, []choice, []itemRef, error) {
+// otherwise it creates requested new items, fills in missing icons/categories of
+// existing ones and returns the recipe items using canonical catalog names.
+// A nil slice means "leave ingredients unchanged".
+func (t *toolset) ingredients(ctx context.Context, c *kitchenowl.Client, hid int, in []Ingredient) (*[]kitchenowl.RecipeItemInput, []choice, *catalogNotes, error) {
+	notes := &catalogNotes{}
 	if in == nil {
-		return nil, nil, nil, nil
+		return nil, nil, notes, nil
 	}
 	k, err := loadCatalog(ctx, c, hid)
 	if err != nil {
@@ -244,17 +246,25 @@ func (t *toolset) ingredients(ctx context.Context, c *kitchenowl.Client, hid int
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	var created []itemRef
 	for i, ing := range in {
-		if res[i].create && k.lookup(ing.Name) == nil {
-			it, err := k.create(ctx, ing.spec())
-			if err != nil {
+		it := res[i].item
+		switch {
+		case res[i].create:
+			if it = k.lookup(ing.Name); it == nil { // may have been created by an earlier entry
+				if it, err = k.create(ctx, ing.spec()); err != nil {
+					return nil, nil, nil, err
+				}
+				notes.created = append(notes.created, k.ref(*it))
+			}
+		case res[i].fill != nil && !notes.seen[it.ID]:
+			if it, err = k.fill(ctx, it, res[i].fill); err != nil {
 				return nil, nil, nil, err
 			}
-			created = append(created, k.ref(*it))
+			notes.filled = append(notes.filled, k.ref(*it))
 		}
+		notes.used(k, *it)
 	}
-	return items, nil, created, nil
+	return items, nil, notes, nil
 }
 
 // notSaved is the result when ingredients need the agent's choice first.
@@ -263,11 +273,9 @@ func notSaved(needs []choice) map[string]any {
 		" The recipe was not saved; call again with corrected ingredient names."}
 }
 
-func savedRecipe(r *kitchenowl.Recipe, created []itemRef) map[string]any {
+func savedRecipe(r *kitchenowl.Recipe, notes *catalogNotes) map[string]any {
 	out := map[string]any{"saved": true, "recipe": toRecipeOut(r)}
-	if len(created) > 0 {
-		out["created_catalog_items"] = created
-	}
+	notes.apply(out)
 	return out
 }
 
@@ -332,6 +340,7 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 			"Each ingredient is a catalog item name plus a description holding the quantity, e.g. {name: 'Мука', description: '200 g'}. " +
 			"Ingredient names must exist in the household's item catalog (its language); unknown names make the call return " +
 			"needs_choice with similar items and nothing is saved: retry with exact candidate names or new_item=true + icon. " +
+			"icon/category on an existing item only fill in what it lacks. " +
 			"Check search_recipes first to avoid duplicate recipes.",
 		Annotations: write("Create recipe", false),
 	}, handler(t, func(ctx context.Context, c *kitchenowl.Client, in createRecipeIn) (any, error) {
@@ -346,7 +355,7 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		if err != nil {
 			return nil, err
 		}
-		items, needs, created, err := t.ingredients(ctx, c, hid, in.Ingredients)
+		items, needs, notes, err := t.ingredients(ctx, c, hid, in.Ingredients)
 		if err != nil {
 			return nil, err
 		}
@@ -359,7 +368,7 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		if err != nil {
 			return nil, err
 		}
-		return savedRecipe(r, created), nil
+		return savedRecipe(r, notes), nil
 	}))
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -373,14 +382,14 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		if err != nil {
 			return nil, err
 		}
-		var created []itemRef
+		notes := &catalogNotes{}
 		if in.Ingredients != nil {
 			cur, err := c.Recipe(ctx, in.RecipeID)
 			if err != nil {
 				return nil, err
 			}
 			var needs []choice
-			if ri.Items, needs, created, err = t.ingredients(ctx, c, cur.HouseholdID, in.Ingredients); err != nil {
+			if ri.Items, needs, notes, err = t.ingredients(ctx, c, cur.HouseholdID, in.Ingredients); err != nil {
 				return nil, err
 			}
 			if len(needs) > 0 {
@@ -392,7 +401,7 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		if err != nil {
 			return nil, err
 		}
-		return savedRecipe(r, created), nil
+		return savedRecipe(r, notes), nil
 	}))
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -437,9 +446,11 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		preview := scrapedToFields(res, u.String())
 		preview.Tags = append(preview.Tags, in.ExtraTags...)
 		needs := []choice{}
+		notes := &catalogNotes{}
 		for i, ing := range preview.Ingredients {
 			if it := k.lookup(ing.Name); it != nil {
 				preview.Ingredients[i].Name, preview.Ingredients[i].Icon = it.Name, it.Icon
+				notes.used(k, *it)
 			} else {
 				needs = append(needs, k.choiceFor(ctx, ing.Name))
 			}
@@ -453,6 +464,7 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 				out["needs_choice"] = needs
 				out["next_step"] = "map the needs_choice ingredients to catalog items (or new_item=true + icon) and call create_recipe with the adjusted recipe"
 			}
+			notes.apply(out)
 			return out, nil
 		}
 		ri, err := preview.toInput()
@@ -474,7 +486,7 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"saved": true, "recipe": toRecipeOut(r)}, nil
+		return savedRecipe(r, notes), nil
 	}))
 
 	mcp.AddTool(s, &mcp.Tool{

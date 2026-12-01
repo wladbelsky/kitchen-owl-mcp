@@ -28,7 +28,7 @@ import (
 
 // Instructions are sent to MCP clients on initialization.
 const Instructions = `Tools for a self-hosted KitchenOwl instance (recipes, shopping lists, meal planner, expenses).
-- Items (shopping-list entries and recipe ingredients) come from the household's item catalog: KitchenOwl's predefined products in the household language, with icons and categories. Use catalog names exactly (e.g. "Картофель", not "картошка"); translate colloquial names with search_items. When a tool answers with needs_choice, pick a fitting candidate, or create a new item with new_item=true and a matching icon (get_item_options lists icons).
+- Items (shopping-list entries and recipe ingredients) come from the household's item catalog: KitchenOwl's predefined products in the household language, with icons and categories. Use catalog names exactly (e.g. "Картофель", not "картошка"); translate colloquial names with search_items. When a tool answers with needs_choice, pick a fitting candidate, or create a new item with new_item=true and a matching icon (get_item_options lists icons). Some catalog items (also KitchenOwl defaults) have no icon or category; results list them in items_missing_icon_or_category: offer the user to set them (pass icon/category with the item, which only fills empty fields, or use update_item).
 - Recipes: ingredients are {name, description} where name is the catalog item ("Мука"/"Flour") and description holds the quantity ("200 g"). Instructions go into the Markdown description.
 - Search before creating to avoid duplicate recipes. update_recipe replaces ingredient/tag lists when given.
 - Most tools accept household_id; it can be omitted when the user has one household.

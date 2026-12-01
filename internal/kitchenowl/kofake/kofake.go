@@ -216,13 +216,17 @@ var DefaultCatalog = [][3]string{
 	{"Яйца", "eggs", "Молочные продукты"},
 	{"Картофель", "potato", "Овощи"},
 	{"Картофель фри", "", "Заморозка"},
+	{"Говяжий бульон", "mayonnaise", "Консервы"},
+	{"Куриный бульон", "", ""}, // like upstream's chicken_broth: no icon, no category
 }
 
 func (s *Server) seedCatalog(hid int) {
 	for _, d := range DefaultCatalog {
 		iid := s.itemID(hid, d[0])
 		s.itemIcons[iid] = d[1]
-		s.itemCat[iid] = s.itemCategory(hid, d[2])
+		if d[2] != "" {
+			s.itemCat[iid] = s.itemCategory(hid, d[2])
+		}
 	}
 }
 
@@ -252,6 +256,23 @@ func (s *Server) AddExpenseCategory(householdID int, name string) int {
 	id := s.id()
 	s.categories[householdID] = append(s.categories[householdID], category{ID: id, Name: name})
 	return id
+}
+
+// ItemCategory returns the category name of a household item ("" if none).
+func (s *Server) ItemCategory(hid int, name string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := s.items[hid][strings.ToLower(strings.TrimSpace(name))]
+	cid, ok := s.itemCat[id]
+	if !ok {
+		return ""
+	}
+	for _, c := range s.itemCats[hid] {
+		if c.ID == cid {
+			return c.Name
+		}
+	}
+	return ""
 }
 
 // RecipeCount returns the number of recipes.

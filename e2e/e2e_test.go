@@ -511,4 +511,26 @@ func TestCatalogRussian(t *testing.T) {
 		t.Fatalf("recipe: %v", r)
 	}
 	s.call(t, "delete_recipe", map[string]any{"recipe_id": rec["id"]})
+
+	// upstream's default "Куриный бульон" (chicken_broth) has no icon and no category
+	if it := findItem("Куриный бульон"); it == nil || it.Icon != "" || it.Category != nil {
+		t.Fatalf("expected the upstream default without icon/category: %+v", it)
+	}
+	r = s.call(t, "create_recipe", with(map[string]any{"name": "Суп " + suffix, "ingredients": []any{
+		map[string]any{"name": "Куриный бульон", "description": "1 л"},
+	}}))
+	if r["saved"] != true || !strings.Contains(fmt.Sprint(r["items_missing_icon_or_category"]), "Куриный бульон") {
+		t.Fatalf("incomplete item must be reported: %v", r)
+	}
+	s.call(t, "delete_recipe", map[string]any{"recipe_id": r["recipe"].(map[string]any)["id"]})
+	r = s.call(t, "create_recipe", with(map[string]any{"name": "Суп " + suffix, "ingredients": []any{
+		map[string]any{"name": "Куриный бульон", "description": "1 л", "icon": "can_soup", "category": "Консервы"},
+	}}))
+	if r["saved"] != true || r["items_missing_icon_or_category"] != nil || r["updated_catalog_items"] == nil {
+		t.Fatalf("fill in: %v", r)
+	}
+	if it := findItem("Куриный бульон"); it == nil || it.Icon != "can_soup" || it.Category == nil || !strings.Contains(it.Category.Name, "Консервы") {
+		t.Fatalf("icon/category not stored: %+v", it)
+	}
+	s.call(t, "delete_recipe", map[string]any{"recipe_id": r["recipe"].(map[string]any)["id"]})
 }
