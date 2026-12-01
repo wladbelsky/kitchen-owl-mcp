@@ -96,13 +96,18 @@ type Store interface {
 	// ConsumeToken atomically deletes and returns an unexpired token (refresh rotation).
 	ConsumeToken(ctx context.Context, hash string, kind TokenKind, now time.Time) (*Token, error)
 	DeleteToken(ctx context.Context, hash string) error
+	// DeleteGrantTokens removes all access and refresh tokens of a grant.
+	DeleteGrantTokens(ctx context.Context, grantID string) error
 
 	// DeleteExpired removes expired codes and tokens and returns the number of removed rows.
 	DeleteExpired(ctx context.Context, now time.Time) (int64, error)
-	// StaleGrants returns grants created before createdBefore that have no
-	// remaining tokens or codes (the user stopped using them). The caller
-	// revokes the upstream KitchenOwl token and then calls DeleteGrant.
-	StaleGrants(ctx context.Context, createdBefore time.Time) ([]*Grant, error)
+	// StaleGrants returns grants last used before usedBefore that have no
+	// remaining tokens or codes (the user stopped using them, or they were
+	// revoked while KitchenOwl was unreachable). The caller revokes the
+	// upstream KitchenOwl token and then calls DeleteGrant. Using last_used_at
+	// (not created_at) keeps a grant in the middle of a refresh-token rotation
+	// from looking stale: the refresh handler touches the grant first.
+	StaleGrants(ctx context.Context, usedBefore time.Time) ([]*Grant, error)
 
 	Ping(ctx context.Context) error
 	Close() error

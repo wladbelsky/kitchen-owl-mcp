@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -53,13 +54,13 @@ func (t *toolset) registerPlanner(s *mcp.Server) {
 			if _, err := plannerDate(in.From); err != nil {
 				return nil, err
 			}
-			from = in.From
+			from = strings.TrimSpace(in.From)
 		}
 		if in.To != "" {
 			if _, err := plannerDate(in.To); err != nil {
 				return nil, err
 			}
-			to = in.To
+			to = strings.TrimSpace(in.To)
 		}
 		entries, err := c.Planner(ctx, hid)
 		if err != nil {

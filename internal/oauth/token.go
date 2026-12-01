@@ -90,7 +90,14 @@ func (s *Server) refresh(r *http.Request, client *store.Client) (*tokenResponse,
 	if rt == "" {
 		return nil, errInvalidRequest("refresh_token is required")
 	}
-	old, err := s.cfg.Store.ConsumeToken(ctx, store.HashToken(rt), store.RefreshToken, s.cfg.Now())
+	hash := store.HashToken(rt)
+	// Touch the grant before consuming the token: between consuming the old
+	// refresh token and storing the new pair the grant has no tokens, and the
+	// janitor must not mistake it for a stale grant (it checks last_used_at).
+	if cur, err := s.cfg.Store.GetToken(ctx, hash, store.RefreshToken, s.cfg.Now()); err == nil {
+		_ = s.cfg.Store.TouchGrant(ctx, cur.GrantID, s.cfg.Now())
+	}
+	old, err := s.cfg.Store.ConsumeToken(ctx, hash, store.RefreshToken, s.cfg.Now())
 	if err != nil {
 		return nil, errInvalidGrant("refresh token is invalid, expired or already used")
 	}
@@ -145,8 +152,17 @@ func (s *Server) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		if err != nil || t.ClientID != client.ID {
 			continue
 		}
+		// Kill access at once, independent of whether KitchenOwl is reachable.
+		if err := s.cfg.Store.DeleteGrantTokens(ctx, t.GrantID); err != nil {
+			s.log.Error("revoking tokens failed", "err", err)
+			writeOAuthError(w, &oauthError{Code: "server_error", status: http.StatusServiceUnavailable})
+			return
+		}
 		if g, err := s.cfg.Store.GetGrant(ctx, t.GrantID); err == nil {
-			s.endGrant(ctx, g)
+			if err := s.endGrant(ctx, g); err != nil {
+				// the token-less grant is picked up and retried by the janitor
+				s.log.Warn("authorization revoked, but the KitchenOwl token could not be revoked yet; will retry", "err", err)
+			}
 		}
 		break
 	}

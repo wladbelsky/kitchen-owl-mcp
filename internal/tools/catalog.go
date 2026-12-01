@@ -69,8 +69,27 @@ func loadCatalog(ctx context.Context, c *kitchenowl.Client, hid int) (*catalog, 
 
 func (k *catalog) put(it kitchenowl.Item) *kitchenowl.Item {
 	k.items = append(k.items, it)
-	k.byNorm[normalize(it.Name)] = len(k.items) - 1
-	return &k.items[len(k.items)-1]
+	idx := len(k.items) - 1
+	key := normalize(it.Name)
+	// Several items can share a normalized name (e.g. the default "Молоко" and a
+	// "молоко" that upstream created from free text earlier). Exact matches must
+	// resolve to the best one; the others stay visible as candidates.
+	if cur, ok := k.byNorm[key]; !ok || betterItem(it, k.items[cur]) {
+		k.byNorm[key] = idx
+	}
+	return &k.items[idx]
+}
+
+// betterItem reports whether a should win over b for the same normalized name:
+// KitchenOwl defaults first, then items with an icon, then the older (lower id).
+func betterItem(a, b kitchenowl.Item) bool {
+	if a.Default != b.Default {
+		return a.Default
+	}
+	if (a.Icon != "") != (b.Icon != "") {
+		return a.Icon != ""
+	}
+	return a.ID < b.ID
 }
 
 // lookup returns the catalog item with exactly this (normalized) name.

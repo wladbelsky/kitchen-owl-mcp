@@ -159,6 +159,41 @@ func Run(t *testing.T, newStore func(t *testing.T) store.Store) {
 		}
 	})
 
+	t.Run("delete grant tokens", func(t *testing.T) {
+		s := newStore(t)
+		g := seed(t, s)
+		_ = s.CreateToken(ctx, &store.Token{Hash: "a1", Kind: store.AccessToken, GrantID: g.ID, ClientID: g.ClientID, ExpiresAt: now.Add(time.Hour)})
+		_ = s.CreateToken(ctx, &store.Token{Hash: "r1", Kind: store.RefreshToken, GrantID: g.ID, ClientID: g.ClientID, ExpiresAt: now.Add(time.Hour)})
+		if err := s.DeleteGrantTokens(ctx, g.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, h := range []struct {
+			hash string
+			kind store.TokenKind
+		}{{"a1", store.AccessToken}, {"r1", store.RefreshToken}} {
+			if _, err := s.GetToken(ctx, h.hash, h.kind, now); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("%s must be deleted", h.hash)
+			}
+		}
+		if _, err := s.GetGrant(ctx, g.ID); err != nil {
+			t.Fatal("the grant itself must remain")
+		}
+	})
+
+	t.Run("stale is based on last use", func(t *testing.T) {
+		s := newStore(t)
+		g := seed(t, s) // created at now, no tokens
+		if err := s.TouchGrant(ctx, g.ID, now.Add(5*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if stale, _ := s.StaleGrants(ctx, now.Add(5*time.Hour)); len(stale) != 0 {
+			t.Fatal("an old grant used recently must not be stale")
+		}
+		if stale, _ := s.StaleGrants(ctx, now.Add(6*time.Hour)); len(stale) != 1 {
+			t.Fatal("a grant unused since before the cutoff must be stale")
+		}
+	})
+
 	t.Run("ping", func(t *testing.T) {
 		if err := newStore(t).Ping(ctx); err != nil {
 			t.Fatal(err)

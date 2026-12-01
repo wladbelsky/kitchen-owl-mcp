@@ -53,16 +53,29 @@ OAuth (`internal/oauth`):
   5. Issues an auth code (10 minutes) and redirects with `code`, `state` and `iss`.
 
   In token mode the user pastes their own LLT instead, and the grant gets `owns_token=0`, so that token is never revoked.
+  A pasted JWT with an `exp` claim is rejected: it is a 15-minute session token, while KitchenOwl LLTs have no
+  `exp`. If storing the grant or code fails after an LLT was created, that LLT is revoked right away.
 - **`/oauth/token`:** handles `authorization_code` (PKCE S256 is mandatory; on mismatch the grant is deleted) and
   `refresh_token` (rotation: the old token is consumed atomically). Both access and refresh tokens are opaque
   random values; only their SHA-256 hashes are stored.
-- **`/oauth/revoke`:** ends the whole grant. When the grant owns the LLT, it calls `DELETE /api/auth` with that LLT, which deletes it upstream.
+- **`/oauth/revoke`:** ends the whole grant.
+  1. It first deletes all of the grant's tokens (`DeleteGrantTokens`), so access ends immediately.
+  2. When the grant owns the LLT, it then calls `DELETE /api/auth` with that LLT, which deletes it upstream.
+     This uses `context.WithoutCancel`.
+  3. **LLTs never expire, so a grant is never deleted before its LLT is revoked.** If KitchenOwl is unreachable,
+     the token-less grant stays and the janitor retries. A 401 counts as already revoked.
 - **Sign-in page CSP:** `form-action` must include the client's redirect origin. Chrome applies `form-action`
   to the redirect that follows the login POST; with only `'self'` the 302 to `https://claude.ai/api/mcp/auth_callback`
   is silently blocked (the user sees nothing, and a second click fails the CSRF check). This was reproduced in Chromium.
 - **Janitor** (runs hourly):
   - deletes expired codes and tokens;
-  - finds grants that have no tokens left and are older than 1 hour ("stale"), revokes their LLTs, and deletes them.
+  - finds grants that have no tokens or codes left and were **last used** more than 1 hour ago ("stale"), revokes
+    their LLTs, and deletes them;
+  - if a revocation fails, it keeps the grant and retries on the next pass.
+
+  Staleness is based on `last_used_at`, not `created_at`. The refresh handler touches the grant *before*
+  consuming the old refresh token, so a grant in the middle of a rotation (no tokens for an instant) is not
+  mistaken for stale.
 
 ## KitchenOwl API facts and quirks
 
@@ -117,8 +130,13 @@ Verified against backend v128 (commit fce44b6e, 2026-11-30) and the e2e suite.
 
 - **Merge:** `merge_item_id=X` on item Y moves X's recipe and list entries to Y, merging descriptions. Y also
   takes X's icon, category and default_key if it lacks them, and X is deleted.
-- **Upstream creates items from any unknown name:** `add-item-by-name`, recipe items and the scraper all do
-  this. That is why we resolve names first (`internal/tools/catalog.go`), as described below.
+- **Upstream creates items from any unknown name:** `add-item-by-name` and recipe items do this. That is why we
+  resolve names first (`internal/tools/catalog.go`), as described below. The **scraper does not** create items:
+  it maps each line with `Item.find_name_starts_with` and returns `null` for unknown lines. We still load the
+  catalog before scraping, to be safe.
+- **Name collisions:** several items can share a normalized name, e.g. the default "Молоко" and a "молоко" that
+  was created from free text earlier. An exact match resolves to the best of them: default first, then one with
+  an icon, then the lowest id. The others still show up as candidates.
 - **Adding by id vs by name:** `PUT /shoppinglist/{l}/item/{id}` adds by id but writes **no history**, and
   suggestions are built from history. To add an item we therefore call `add-item-by-name` with the canonical
   catalog name.
