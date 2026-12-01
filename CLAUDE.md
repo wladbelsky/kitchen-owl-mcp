@@ -116,6 +116,9 @@ Verified against backend v128 (commit fce44b6e, 2026-11-30) and the e2e suite.
 - **Defaults:** creating a household with `language` (or setting it later) imports about 655 default items
   **asynchronously** (gevent). They come from `templates/l10n/<lang>.json` with icon and category from
   `templates/attributes.json`. A household without a language has an empty catalog.
+- **Defaults without icon/category:** `attributes.json` has empty entries for some keys (e.g. `chicken_broth` =
+  "Куриный бульон"). For ru, 141 of 655 items have no icon and 189 no category (checked 2026-12-01; e2e asserts
+  "Куриный бульон").
 - **Icons:** `item.icon` is a free string. Only the 404 names in the frontend's `kitchenowl/lib/item_icons.dart`
   render; we embed that list (`internal/kitchenowl/icons.txt`, refresh it with `scripts/update-icons.sh`).
 - **Endpoints:**
@@ -189,6 +192,11 @@ Verified against backend v128 (commit fce44b6e, 2026-11-30) and the e2e suite.
   - **Recipes are all-or-nothing:** if any ingredient lands in `needs_choice`, the recipe is not saved.
   - **New items:** created only with `new_item: true`. An invalid icon or category is an error that lists
     suggestions, and it is raised before anything is written.
+  - **Filling in existing items:** `icon`/`category` given with an exactly matched item are applied only to the
+    fields it lacks (`catalog.fillFor`, validated in the resolve pass, written via `POST /api/item/{id}`). Values the
+    item has are never replaced or even validated; `update_item` is the way to change them.
+  - **Incomplete items:** write tools (recipes, import preview, shopping list) return the used items without icon or
+    category in `items_missing_icon_or_category` plus `catalog_hint`, so the agent offers to fix them.
   - The user chose this behaviour (return candidates) over auto-picking the closest item.
 - **Household resolution:** explicit `household_id`, then `KITCHENOWL_DEFAULT_HOUSEHOLD`, then the user's only
   household. Otherwise the tool returns an error listing the user's households.

@@ -145,6 +145,7 @@ func (t *toolset) registerShopping(s *mcp.Server) {
 			"of the household (in its language, with icons), e.g. 'Картофель' rather than 'картошка'. " +
 			"Names not found in the catalog are NOT added; they come back in needs_choice with similar catalog " +
 			"items: retry with a candidate's exact name, or with new_item=true and an icon to create a new item. " +
+			"icon/category on an existing item only fill in what it lacks. " +
 			"Items already on the list get their description updated when a new one is given.",
 		Annotations: write("Add items to shopping list", true),
 	}, handler(t, func(ctx context.Context, c *kitchenowl.Client, in addItemsIn) (any, error) {
@@ -174,7 +175,8 @@ func (t *toolset) registerShopping(s *mcp.Server) {
 		for _, it := range l.Items {
 			onList[it.ID] = it
 		}
-		added, created, updated, unchanged := []string{}, []itemRef{}, []string{}, []string{}
+		added, updated, unchanged := []string{}, []string{}, []string{}
+		notes := &catalogNotes{}
 		needs := []choice{}
 		for i, ni := range in.Items {
 			r, desc := res[i], strings.TrimSpace(ni.Description)
@@ -183,14 +185,21 @@ func (t *toolset) registerShopping(s *mcp.Server) {
 				continue
 			}
 			item := r.item
-			if r.create {
+			switch {
+			case r.create:
 				if item = k.lookup(ni.Name); item == nil { // may have been created by an earlier entry
 					if item, err = k.create(ctx, ni.ItemSpec); err != nil {
 						return nil, err
 					}
-					created = append(created, k.ref(*item))
+					notes.created = append(notes.created, k.ref(*item))
 				}
+			case r.fill != nil && !notes.seen[item.ID]:
+				if item, err = k.fill(ctx, item, r.fill); err != nil {
+					return nil, err
+				}
+				notes.filled = append(notes.filled, k.ref(*item))
 			}
+			notes.used(k, *item)
 			if existing, ok := onList[item.ID]; ok {
 				if desc != "" && desc != existing.Description {
 					if err := c.SetItemDescription(ctx, l.ID, item.ID, desc); err != nil {
@@ -213,9 +222,7 @@ func (t *toolset) registerShopping(s *mcp.Server) {
 			added = append(added, item.Name)
 		}
 		out := map[string]any{"list_id": l.ID, "list": l.Name, "added": added, "updated_description": updated, "already_on_list": unchanged}
-		if len(created) > 0 {
-			out["created_catalog_items"] = created
-		}
+		notes.apply(out)
 		if len(needs) > 0 {
 			out["needs_choice"] = needs
 			out["hint"] = choiceHint

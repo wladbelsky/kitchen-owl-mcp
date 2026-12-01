@@ -25,8 +25,8 @@ import (
 type ItemSpec struct {
 	Name     string `json:"name" jsonschema:"item name exactly as in the household's catalog (in the household language), e.g. 'Картофель', not 'картошка'. Use search_items when unsure"`
 	NewItem  bool   `json:"new_item,omitempty" jsonschema:"set true only to create a NEW catalog item when no existing item fits (after a needs_choice answer or search_items)"`
-	Icon     string `json:"icon,omitempty" jsonschema:"icon for a new item, e.g. 'potato', 'milk_carton', 'apple' (see get_item_options); strongly recommended with new_item"`
-	Category string `json:"category,omitempty" jsonschema:"category (shop section) name or id for a new item (see get_item_options)"`
+	Icon     string `json:"icon,omitempty" jsonschema:"icon, e.g. 'potato', 'milk_carton', 'apple' (see get_item_options): for a new item (strongly recommended), or to fill in an existing item that has none (existing icons are never replaced; use update_item for that)"`
+	Category string `json:"category,omitempty" jsonschema:"category (shop section) name or id (see get_item_options): for a new item, or to fill in an existing item that has none"`
 }
 
 // itemRef is a compact item description returned to the agent.
@@ -41,6 +41,11 @@ type choice struct {
 	Requested  string    `json:"requested"`
 	Candidates []itemRef `json:"candidates"`
 }
+
+const incompleteHint = "The items in items_missing_icon_or_category have no icon and/or category in the KitchenOwl " +
+	"catalog (KitchenOwl's own defaults lack them for some products). Offer the user to set them: call update_item " +
+	"with icon/category, or pass icon/category for that ingredient/item next time (only empty fields are filled). " +
+	"get_item_options lists icons and categories."
 
 const choiceHint = "Nothing was written for the names in needs_choice: they are not in the KitchenOwl catalog. " +
 	"Retry with the exact name of a fitting candidate, or, if none fits, with new_item=true and an icon " +
@@ -104,6 +109,10 @@ func (k *catalog) ref(it kitchenowl.Item) itemRef {
 	r := itemRef{Name: it.Name, Icon: it.Icon}
 	if it.Category != nil {
 		r.Category = it.Category.Name
+	} else if it.CategoryID != nil {
+		if cat := k.categoryByID(*it.CategoryID); cat != nil {
+			r.Category = cat.Name
+		}
 	}
 	return r
 }
@@ -207,6 +216,100 @@ func (k *catalog) validateNew(ctx context.Context, s ItemSpec) error {
 	return nil
 }
 
+// fillFor returns the update that fills in an existing item's missing icon
+// and/or category from s, validated but not yet written. KitchenOwl's default
+// catalog has items without icon or category (e.g. "Куриный бульон"), and the
+// agent may supply them. Values the item already has are never replaced (that
+// is update_item's job), so a spec value for them is ignored, not validated.
+func (k *catalog) fillFor(ctx context.Context, it *kitchenowl.Item, s ItemSpec) (*kitchenowl.ItemUpdate, error) {
+	var u kitchenowl.ItemUpdate
+	changed := false
+	if icon := strings.TrimSpace(s.Icon); icon != "" && it.Icon == "" {
+		if !kitchenowl.ValidIcon(icon) {
+			return nil, fmt.Errorf("unknown icon %q for %q; similar icons: %s (full list: get_item_options)",
+				icon, it.Name, strings.Join(kitchenowl.SuggestIcons(icon, 8), ", "))
+		}
+		u.Icon, changed = &icon, true
+	}
+	if s.Category != "" && !hasCategory(*it) {
+		cat, err := k.category(ctx, s.Category)
+		if err != nil {
+			return nil, err
+		}
+		u.CategoryID, changed = &cat.ID, true
+	}
+	if !changed {
+		return nil, nil
+	}
+	return &u, nil
+}
+
+func hasCategory(it kitchenowl.Item) bool { return it.Category != nil || it.CategoryID != nil }
+
+// fill writes an update computed by fillFor and refreshes the cached item.
+func (k *catalog) fill(ctx context.Context, it *kitchenowl.Item, u *kitchenowl.ItemUpdate) (*kitchenowl.Item, error) {
+	got, err := k.c.UpdateItem(ctx, it.ID, *u)
+	if err != nil {
+		return nil, err
+	}
+	if u.Icon != nil {
+		it.Icon = *u.Icon
+	}
+	if u.CategoryID != nil {
+		it.CategoryID = u.CategoryID
+		if got.Category != nil {
+			it.Category = got.Category
+		} else if cat := k.categoryByID(*u.CategoryID); cat != nil {
+			it.Category = cat
+		}
+	}
+	return it, nil
+}
+
+func (k *catalog) categoryByID(id int) *kitchenowl.Category {
+	for i := range k.cats {
+		if k.cats[i].ID == id {
+			return &k.cats[i]
+		}
+	}
+	return nil
+}
+
+// catalogNotes collects what a write tool did to the catalog, and which of the
+// items it used still lack an icon or category, for the tool's answer.
+type catalogNotes struct {
+	created, filled, incomplete []itemRef
+	seen                        map[int]bool
+}
+
+// used records an item the tool wrote to a recipe or list.
+func (n *catalogNotes) used(k *catalog, it kitchenowl.Item) {
+	if n.seen == nil {
+		n.seen = map[int]bool{}
+	}
+	if n.seen[it.ID] {
+		return
+	}
+	n.seen[it.ID] = true
+	if it.Icon == "" || !hasCategory(it) {
+		n.incomplete = append(n.incomplete, k.ref(it))
+	}
+}
+
+// apply adds the notes to a tool result.
+func (n *catalogNotes) apply(out map[string]any) {
+	if len(n.created) > 0 {
+		out["created_catalog_items"] = n.created
+	}
+	if len(n.filled) > 0 {
+		out["updated_catalog_items"] = n.filled
+	}
+	if len(n.incomplete) > 0 {
+		out["items_missing_icon_or_category"] = n.incomplete
+		out["catalog_hint"] = incompleteHint
+	}
+}
+
 // create adds a new item (already validated) to the catalog.
 func (k *catalog) create(ctx context.Context, s ItemSpec) (*kitchenowl.Item, error) {
 	var catID *int
@@ -226,15 +329,17 @@ func (k *catalog) create(ctx context.Context, s ItemSpec) (*kitchenowl.Item, err
 
 // resolution is the outcome of resolving one ItemSpec.
 type resolution struct {
-	item   *kitchenowl.Item // existing item (exact match)
-	create bool             // must be created (new_item=true, validated)
-	choice *choice          // not found: agent has to choose
+	item   *kitchenowl.Item       // existing item (exact match)
+	fill   *kitchenowl.ItemUpdate // icon/category to set on item, where it has none
+	create bool                   // must be created (new_item=true, validated)
+	choice *choice                // not found: agent has to choose
 }
 
 // resolve decides what to do with a spec without writing anything.
 func (k *catalog) resolve(ctx context.Context, s ItemSpec) (resolution, error) {
 	if it := k.lookup(s.Name); it != nil {
-		return resolution{item: it}, nil
+		fill, err := k.fillFor(ctx, it, s)
+		return resolution{item: it, fill: fill}, err
 	}
 	if s.NewItem {
 		if err := k.validateNew(ctx, s); err != nil {

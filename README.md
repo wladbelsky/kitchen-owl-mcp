@@ -30,7 +30,7 @@ matching MCP annotations, so Claude asks for confirmation before deleting anythi
 
 ### Item catalog
 
-KitchenOwl ships predefined items (products) for the household's language, each with an icon and a category,
+KitchenOwl ships predefined items (products) for the household's language, most with an icon and a category,
 for example "Картофель" with the `potato` icon in the "Фрукты и овощи" category. Upstream silently
 creates a new, icon-less item for any name it doesn't know. Saying "add картошка" would therefore produce a
 duplicate "картошка" instead of using the existing item.
@@ -41,6 +41,11 @@ To prevent that, shopping-list items and recipe ingredients are matched against 
 |---|---|
 | Exact catalog name (case-insensitive, `ё` = `е`) | The existing item is used, with its icon and category. |
 | Anything else | **Nothing is written** for that name. It comes back in `needs_choice` with the closest catalog items. Claude then retries with a candidate's exact name, or creates a new item on purpose with `new_item: true`, an `icon` and optionally a `category`. A recipe is saved only once all its ingredients resolve. |
+
+Some items have no icon or category, including about a fifth of KitchenOwl's own defaults (for example
+"Куриный бульон"). Tool results list the items used that lack them in `items_missing_icon_or_category`, so Claude
+can offer to fix them. An `icon` or `category` passed with an existing item fills in only what the item lacks;
+existing values are never replaced (use `update_item` for that).
 
 Three tools support this:
 
