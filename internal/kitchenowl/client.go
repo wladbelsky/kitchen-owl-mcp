@@ -163,8 +163,8 @@ func errorMessage(data []byte) string {
 	if strings.HasPrefix(s, "<") { // HTML error page from a proxy
 		return ""
 	}
-	if len(s) > 300 {
-		s = s[:300] + "…"
+	if r := []rune(s); len(r) > 300 { // cut by runes, not bytes, to keep valid UTF-8
+		s = string(r[:300]) + "…"
 	}
 	return s
 }

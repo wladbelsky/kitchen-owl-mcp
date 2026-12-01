@@ -67,10 +67,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			method = "none" // MCP clients are typically public; PKCE is mandatory anyway
 		}
 	}
-	name := strings.TrimSpace(req.ClientName)
-	if len(name) > 100 {
-		name = name[:100]
-	}
+	name := truncate(strings.TrimSpace(req.ClientName), 100) // by runes: names may be non-ASCII
 	if name == "" {
 		name = "Unnamed MCP client"
 	}

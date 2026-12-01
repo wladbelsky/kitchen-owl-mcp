@@ -41,6 +41,9 @@ type Server struct {
 	Scrapes map[string]any
 	// Requests records "METHOD /path" of every request, for assertions.
 	Requests []string
+	// LogoutStatus, when non-zero, makes DELETE /api/auth fail with that status
+	// (simulates KitchenOwl being unavailable while a token is revoked).
+	LogoutStatus int
 }
 
 type user struct {
@@ -168,6 +171,26 @@ func (s *Server) HasToken(token string) bool {
 	return ok
 }
 
+// SetLogoutStatus sets LogoutStatus under the server lock.
+func (s *Server) SetLogoutStatus(code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.LogoutStatus = code
+}
+
+// TokenCount returns the number of valid tokens of a user.
+func (s *Server) TokenCount(userID int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, uid := range s.tokens {
+		if uid == userID {
+			n++
+		}
+	}
+	return n
+}
+
 // AddHousehold creates a household with a default shopping list and returns its id.
 func (s *Server) AddHousehold(name string, members ...int) int {
 	s.mu.Lock()
@@ -274,6 +297,10 @@ func (s *Server) routes() http.Handler {
 		js(w, map[string]string{"longlived_token": tok})
 	})
 	h("DELETE /api/auth", true, func(w http.ResponseWriter, r *http.Request, _ int) {
+		if s.LogoutStatus != 0 {
+			text(w, s.LogoutStatus, "Something went wrong")
+			return
+		}
 		delete(s.tokens, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		js(w, map[string]string{"msg": "DONE"})
 	})

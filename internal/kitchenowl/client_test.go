@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/wladbelsky/kitchen-owl-mcp/internal/kitchenowl"
 	"github.com/wladbelsky/kitchen-owl-mcp/internal/kitchenowl/kofake"
@@ -194,5 +195,17 @@ func TestScrapeTagNames(t *testing.T) {
 	}
 	if _, err := c.ScrapeRecipe(context.Background(), hid, "https://nope"); !kitchenowl.IsStatus(err, 400) {
 		t.Fatalf("expected 400, got %v", err)
+	}
+}
+
+func TestErrorMessageTruncatedByRunes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		_, _ = w.Write([]byte("A" + strings.Repeat("ш", 200))) // byte 300 falls inside a rune
+	}))
+	defer srv.Close()
+	err := kitchenowl.New(srv.URL, "x").Logout(context.Background())
+	if err == nil || !utf8.ValidString(err.Error()) {
+		t.Fatalf("error text must stay valid UTF-8: %q", err)
 	}
 }

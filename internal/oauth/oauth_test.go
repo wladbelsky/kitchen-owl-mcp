@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,9 +15,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wladbelsky/kitchen-owl-mcp/internal/kitchenowl"
 	"github.com/wladbelsky/kitchen-owl-mcp/internal/kitchenowl/kofake"
+	"github.com/wladbelsky/kitchen-owl-mcp/internal/store"
 	"github.com/wladbelsky/kitchen-owl-mcp/internal/store/sqlite"
 )
 
@@ -32,6 +35,7 @@ func (c *clock) Advance(d time.Duration) { c.mu.Lock(); c.t = c.t.Add(d); c.mu.U
 
 type harness struct {
 	t     *testing.T
+	alice int
 	ko    *kofake.Server
 	srv   *Server
 	web   *httptest.Server
@@ -71,7 +75,7 @@ func newHarness(t *testing.T, mutate func(*Config)) *harness {
 	srv.Register(mux)
 	jar, _ := cookiejar.New(nil)
 	hc := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &harness{t: t, ko: ko, srv: srv, web: web, http: hc, clock: clk}
+	return &harness{t: t, alice: alice, ko: ko, srv: srv, web: web, http: hc, clock: clk}
 }
 
 func (h *harness) postJSON(path string, body any) (*http.Response, map[string]any) {
@@ -473,5 +477,155 @@ func TestLoginPageCSPAllowsRedirectOrigin(t *testing.T) {
 	}
 	if !strings.Contains(csp, "frame-ancestors 'none'") {
 		t.Fatalf("CSP lost frame-ancestors: %q", csp)
+	}
+}
+
+// Revoking while KitchenOwl is unreachable must cut access immediately and
+// retry the KitchenOwl revocation later instead of forgetting the token.
+func TestRevokeRetriesWhenKitchenOwlDown(t *testing.T) {
+	h := newHarness(t, nil)
+	clientID := h.register()
+	_, tok := h.exchange(clientID, h.login(clientID))
+	sess, err := h.srv.VerifyAccessToken(context.Background(), tok["access_token"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h.ko.SetLogoutStatus(http.StatusServiceUnavailable)
+	resp := h.postForm("/oauth/revoke", url.Values{"token": {tok["refresh_token"].(string)}, "client_id": {clientID}})
+	if resp.StatusCode != 200 {
+		t.Fatalf("revoke: %d", resp.StatusCode)
+	}
+	if _, err := h.srv.VerifyAccessToken(context.Background(), tok["access_token"].(string)); !errors.Is(err, ErrInvalidToken) {
+		t.Fatal("access must be revoked immediately")
+	}
+	if !h.ko.HasToken(sess.KitchenOwlToken) {
+		t.Fatal("precondition: KitchenOwl token still exists upstream")
+	}
+
+	// janitor while KitchenOwl is still down: grant is kept for a retry
+	h.clock.Advance(2 * time.Hour)
+	h.srv.Cleanup(context.Background())
+	if _, err := h.srv.cfg.Store.GetGrant(context.Background(), sess.GrantID); err != nil {
+		t.Fatalf("grant must be kept until the KitchenOwl token is revoked: %v", err)
+	}
+
+	// KitchenOwl is back: the next pass revokes the token and drops the grant
+	h.ko.SetLogoutStatus(0)
+	h.srv.Cleanup(context.Background())
+	if h.ko.HasToken(sess.KitchenOwlToken) {
+		t.Fatal("KitchenOwl token must be revoked on retry")
+	}
+	if _, err := h.srv.cfg.Store.GetGrant(context.Background(), sess.GrantID); err == nil {
+		t.Fatal("grant must be deleted after a successful revocation")
+	}
+}
+
+type failingGrantStore struct{ store.Store }
+
+func (failingGrantStore) CreateGrant(context.Context, *store.Grant) error {
+	return errors.New("disk full")
+}
+
+// If the authorization cannot be stored, the just-created long-lived token must be revoked.
+func TestIssueCodeFailureRevokesLongLivedToken(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.Store = failingGrantStore{c.Store} })
+	clientID := h.register()
+	csrf, _ := h.authorize(clientID, nil)
+	resp := h.postForm("/oauth/authorize", h.loginForm(clientID, csrf))
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", resp.StatusCode)
+	}
+	if n := h.ko.TokenCount(h.alice); n != 0 {
+		t.Fatalf("no KitchenOwl token may be left behind, found %d", n)
+	}
+}
+
+// A refresh of an old, idle grant racing with the janitor must not lose the grant.
+func TestRefreshOfOldGrantSurvivesJanitor(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.AccessTokenTTL = time.Hour; c.RefreshTokenTTL = 72 * time.Hour })
+	clientID := h.register()
+	_, tok := h.exchange(clientID, h.login(clientID))
+
+	// the grant is old and the access token expired and was cleaned up
+	h.clock.Advance(5 * time.Hour)
+	h.srv.Cleanup(context.Background())
+
+	// simulate the janitor running right after the old refresh token was
+	// consumed: touch + consume happen inside refresh, so emulate the window
+	rt := tok["refresh_token"].(string)
+	cur, err := h.srv.cfg.Store.GetToken(context.Background(), store.HashToken(rt), store.RefreshToken, h.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.srv.cfg.Store.TouchGrant(context.Background(), cur.GrantID, h.clock.Now())
+	if _, err := h.srv.cfg.Store.ConsumeToken(context.Background(), store.HashToken(rt), store.RefreshToken, h.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.Cleanup(context.Background()) // grant has no tokens at this instant
+	if _, err := h.srv.cfg.Store.GetGrant(context.Background(), cur.GrantID); err != nil {
+		t.Fatalf("a grant used just now must not be treated as stale: %v", err)
+	}
+}
+
+// The real refresh endpoint works for an old grant and keeps it alive.
+func TestRefreshTouchesGrant(t *testing.T) {
+	h := newHarness(t, func(c *Config) { c.RefreshTokenTTL = 72 * time.Hour })
+	clientID := h.register()
+	_, tok := h.exchange(clientID, h.login(clientID))
+	h.clock.Advance(5 * time.Hour)
+	resp := h.postForm("/oauth/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tok["refresh_token"].(string)}, "client_id": {clientID}})
+	if body := decode(t, resp); resp.StatusCode != 200 {
+		t.Fatalf("refresh: %d %v", resp.StatusCode, body)
+	}
+	cur, _ := h.srv.cfg.Store.GetToken(context.Background(), store.HashToken(tok["refresh_token"].(string)), store.RefreshToken, h.clock.Now())
+	if cur != nil {
+		t.Fatal("old refresh token must be consumed")
+	}
+}
+
+func fakeJWT(claims string) string {
+	enc := base64.RawURLEncoding.EncodeToString
+	return enc([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + enc([]byte(claims)) + ".c2ln"
+}
+
+func TestTokenModeRejectsShortLivedJWT(t *testing.T) {
+	h := newHarness(t, nil)
+	short := fakeJWT(`{"sub":"1","type":"access","exp":1999999999}`)
+	h.ko.AddToken(short, h.alice)
+	clientID := h.register()
+	csrf, _ := h.authorize(clientID, nil)
+	form := h.loginForm(clientID, csrf)
+	form.Set("mode", "token")
+	form.Set("token", short)
+	resp := h.postForm("/oauth/authorize", form)
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "short-lived session token") {
+		t.Fatalf("expected a clear rejection, got %d", resp.StatusCode)
+	}
+
+	long := fakeJWT(`{"sub":"1","type":"access"}`) // KitchenOwl LLTs have no exp
+	h.ko.AddToken(long, h.alice)
+	form.Set("token", long)
+	if resp := h.postForm("/oauth/authorize", form); resp.StatusCode != http.StatusFound {
+		t.Fatalf("long-lived token must be accepted, got %d", resp.StatusCode)
+	}
+}
+
+func TestClientNameTruncatedByRunes(t *testing.T) {
+	h := newHarness(t, nil)
+	name := "A" + strings.Repeat("Клиент", 30) // odd byte offset: a byte cut at 100 splits a rune
+	resp, body := h.postJSON("/oauth/register", map[string]any{"client_name": name, "redirect_uris": []string{redirectURI}})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("register: %d", resp.StatusCode)
+	}
+	// check the stored value: JSON encoding would hide invalid UTF-8 in the response
+	c, err := h.srv.cfg.Store.GetClient(context.Background(), body["client_id"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.Name
+	if !utf8.ValidString(got) || utf8.RuneCountInString(got) > 101 {
+		t.Fatalf("client_name must be valid UTF-8 and truncated by runes: %q", got)
 	}
 }

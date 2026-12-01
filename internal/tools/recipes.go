@@ -422,6 +422,11 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		if err != nil {
 			return nil, err
 		}
+		// load the catalog first so it reflects the state before importing
+		k, err := loadCatalog(ctx, c, hid)
+		if err != nil {
+			return nil, err
+		}
 		res, err := c.ScrapeRecipe(ctx, hid, u.String())
 		if err != nil {
 			if kitchenowl.IsStatus(err, 400) {
@@ -431,10 +436,6 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 		}
 		preview := scrapedToFields(res, u.String())
 		preview.Tags = append(preview.Tags, in.ExtraTags...)
-		k, err := loadCatalog(ctx, c, hid)
-		if err != nil {
-			return nil, err
-		}
 		needs := []choice{}
 		for i, ing := range preview.Ingredients {
 			if it := k.lookup(ing.Name); it != nil {
@@ -443,6 +444,8 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 				needs = append(needs, k.choiceFor(ctx, ing.Name))
 			}
 		}
+		// different scraped lines can map to the same catalog item ("Соль", "соль.")
+		preview.Ingredients = mergeIngredients(preview.Ingredients)
 		if !in.Save || len(needs) > 0 {
 			out := map[string]any{"saved": false, "household_id": hid, "name": res.Recipe.Name, "recipe": preview,
 				"next_step": "review/adjust and call create_recipe, or call again with save=true"}
@@ -491,6 +494,30 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 	}))
 }
 
+// mergeIngredients combines ingredients that refer to the same item
+// (normalized name), joining their descriptions; order of first occurrence is kept.
+func mergeIngredients(in []Ingredient) []Ingredient {
+	out := make([]Ingredient, 0, len(in))
+	seen := map[string]int{}
+	for _, ing := range in {
+		key := normalize(ing.Name)
+		i, ok := seen[key]
+		if !ok {
+			seen[key] = len(out)
+			out = append(out, ing)
+			continue
+		}
+		if d := strings.TrimSpace(ing.Description); d != "" {
+			out[i].Description = strings.TrimPrefix(out[i].Description+", "+d, ", ")
+		}
+		out[i].Optional = out[i].Optional && ing.Optional
+		if out[i].Icon == "" {
+			out[i].Icon = ing.Icon
+		}
+	}
+	return out
+}
+
 // scrapedToFields converts a scrape result into create_recipe fields.
 func scrapedToFields(res *kitchenowl.ScrapeResult, source string) recipeFields {
 	r := res.Recipe
@@ -515,7 +542,7 @@ func scrapedToFields(res *kitchenowl.ScrapeResult, source string) recipeFields {
 		if name == "" {
 			return
 		}
-		key := strings.ToLower(name)
+		key := normalize(name)
 		if i, ok := seen[key]; ok { // merge duplicates
 			if desc != "" {
 				f.Ingredients[i].Description = strings.TrimPrefix(f.Ingredients[i].Description+", "+desc, ", ")

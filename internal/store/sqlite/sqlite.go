@@ -260,11 +260,17 @@ func (s *Store) DeleteExpired(ctx context.Context, now time.Time) (int64, error)
 	return total, nil
 }
 
+// DeleteGrantTokens implements store.Store.
+func (s *Store) DeleteGrantTokens(ctx context.Context, grantID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM oauth_tokens WHERE grant_id = ?`, grantID)
+	return err
+}
+
 // StaleGrants implements store.Store.
-func (s *Store) StaleGrants(ctx context.Context, createdBefore time.Time) ([]*store.Grant, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM oauth_grants g WHERE g.created_at < ?
+func (s *Store) StaleGrants(ctx context.Context, usedBefore time.Time) ([]*store.Grant, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM oauth_grants g WHERE g.last_used_at < ?
 		AND NOT EXISTS (SELECT 1 FROM oauth_tokens t WHERE t.grant_id = g.id)
-		AND NOT EXISTS (SELECT 1 FROM oauth_codes c WHERE c.grant_id = g.id)`, ms(createdBefore))
+		AND NOT EXISTS (SELECT 1 FROM oauth_codes c WHERE c.grant_id = g.id)`, ms(usedBefore))
 	if err != nil {
 		return nil, err
 	}

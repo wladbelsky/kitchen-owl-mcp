@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -241,6 +242,11 @@ func (s *Server) authorizePost(w http.ResponseWriter, r *http.Request) {
 	code, err := s.issueCode(r.Context(), req, user, token, owns)
 	if err != nil {
 		s.log.Error("issuing authorization code failed", "err", err)
+		if owns { // the long-lived token never expires: do not leave it behind
+			if rerr := s.revokeKitchenOwlToken(context.WithoutCancel(r.Context()), token); rerr != nil {
+				s.log.Warn("revoking the just-created KitchenOwl token failed; remove it in KitchenOwl settings", "user", user.Username, "err", rerr)
+			}
+		}
 		s.renderError(w, http.StatusInternalServerError, "Internal error while completing the authorization.")
 		return
 	}
@@ -274,6 +280,9 @@ func (s *Server) kitchenOwlLogin(ctx context.Context, form url.Values, clientNam
 		token := strings.TrimSpace(form.Get("token"))
 		if token == "" {
 			return nil, "", false, &userError{"Paste a KitchenOwl long-lived token."}
+		}
+		if jwtExpires(token) {
+			return nil, "", false, &userError{"This is a short-lived session token (it expires in minutes). Create a long-lived token in your KitchenOwl profile settings and paste that instead."}
 		}
 		u, err := ko.WithToken(token).CurrentUser(ctx)
 		if err != nil {
@@ -352,6 +361,27 @@ func (s *Server) issueCode(ctx context.Context, req *authRequest, user *kitcheno
 		return "", err
 	}
 	return code, nil
+}
+
+// jwtExpires reports whether token is a JWT with an "exp" claim. KitchenOwl
+// long-lived tokens are created without expiry; session access tokens expire
+// after 15 minutes and would break the connection shortly after authorizing.
+// The signature is not checked here: KitchenOwl validates the token itself.
+func jwtExpires(token string) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return false
+	}
+	var claims map[string]any
+	if json.Unmarshal(payload, &claims) != nil {
+		return false
+	}
+	exp, ok := claims["exp"]
+	return ok && exp != nil
 }
 
 // pkceS256 computes the S256 code challenge for a verifier.

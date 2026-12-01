@@ -564,3 +564,36 @@ func TestItemTools(t *testing.T) {
 		}
 	}
 }
+
+// Scraped lines that differ only in punctuation map to the same catalog item;
+// importing them must merge, not fail with "listed twice".
+func TestImportMergesLinesMappingToSameItem(t *testing.T) {
+	e := newEnv(t, true)
+	e.fake.Scrapes["https://example.com/omelette"] = map[string]any{
+		"recipe": map[string]any{"name": "Omelette"},
+		"items": map[string]any{
+			"3 eggs":        map[string]any{"id": 1, "name": "Eggs", "description": "3"},
+			"1 more egg(s)": map[string]any{"id": 1, "name": "eggs.", "description": "1"},
+		},
+	}
+	preview := e.call(t, "import_recipe_from_url", map[string]any{"url": "https://example.com/omelette"})
+	if ings := preview["recipe"].(map[string]any)["ingredients"].([]any); len(ings) != 1 {
+		t.Fatalf("preview must merge: %v", ings)
+	}
+	saved := e.call(t, "import_recipe_from_url", map[string]any{"url": "https://example.com/omelette", "save": true})
+	ings := saved["recipe"].(map[string]any)["ingredients"].([]any)
+	if saved["saved"] != true || len(ings) != 1 || ings[0].(map[string]any)["name"] != "Eggs" {
+		t.Fatalf("save: %v", saved)
+	}
+}
+
+func TestMealPlanTrimsDateFilters(t *testing.T) {
+	e := newEnv(t, true)
+	id := e.call(t, "create_recipe", map[string]any{"name": "Soup"})["recipe"].(map[string]any)["id"]
+	e.call(t, "plan_recipe", map[string]any{"recipe_id": id, "date": "2026-12-01"})
+	e.call(t, "plan_recipe", map[string]any{"recipe_id": id, "date": "2026-12-10"})
+	plan := e.call(t, "get_meal_plan", map[string]any{"from": " 2026-12-05", "to": "2026-12-31 ", "exclude_unscheduled": true})
+	if meals := plan["meals"].([]any); len(meals) != 1 || meals[0].(map[string]any)["date"] != "2026-12-10" {
+		t.Fatalf("filters with spaces: %v", plan)
+	}
+}

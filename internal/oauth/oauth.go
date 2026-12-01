@@ -213,27 +213,45 @@ func (s *Server) Cleanup(ctx context.Context) {
 		return
 	}
 	for _, g := range grants {
-		s.endGrant(ctx, g)
+		if err := s.endGrant(ctx, g); err != nil {
+			s.log.Warn("ending stale authorization failed; will retry on the next cleanup", "err", err)
+		}
 	}
 	s.loginLimit.prune()
 	s.registerLim.prune()
 }
 
 // endGrant revokes the upstream token (when we own it) and deletes the grant.
-func (s *Server) endGrant(ctx context.Context, g *store.Grant) {
+// KitchenOwl long-lived tokens never expire, so if the revocation fails (e.g.
+// KitchenOwl is down) the grant is kept: callers make sure it has no tokens
+// left, and the janitor retries on its next pass. A 401 means the token is
+// already gone upstream.
+func (s *Server) endGrant(ctx context.Context, g *store.Grant) error {
+	ctx = context.WithoutCancel(ctx) // finish the revocation even if the client went away
 	if g.OwnsToken {
 		if tok, err := s.sealer.Open(g.EncryptedToken); err == nil {
-			err := s.cfg.KitchenOwl.WithToken(string(tok)).Logout(ctx)
-			if err != nil && !kitchenowl.IsStatus(err, http.StatusUnauthorized) {
-				s.log.Warn("revoking KitchenOwl token failed; remove it manually in KitchenOwl settings", "user", g.KitchenOwlUsername, "err", err)
+			if err := s.revokeKitchenOwlToken(ctx, string(tok)); err != nil {
+				return fmt.Errorf("revoking KitchenOwl token of %s: %w", g.KitchenOwlUsername, err)
 			}
+		} else {
+			s.log.Warn("cannot decrypt KitchenOwl token to revoke it (was MCP_SECRET_KEY changed?); remove it in KitchenOwl settings",
+				"user", g.KitchenOwlUsername)
 		}
 	}
 	if err := s.cfg.Store.DeleteGrant(ctx, g.ID); err != nil {
-		s.log.Warn("deleting grant failed", "grant", g.ID, "err", err)
-		return
+		return fmt.Errorf("deleting grant: %w", err)
 	}
 	s.log.Info("authorization ended", "user", g.KitchenOwlUsername, "client", g.ClientID)
+	return nil
+}
+
+// revokeKitchenOwlToken deletes a long-lived token upstream; 401 counts as done.
+func (s *Server) revokeKitchenOwlToken(ctx context.Context, token string) error {
+	err := s.cfg.KitchenOwl.WithToken(token).Logout(ctx)
+	if err != nil && !kitchenowl.IsStatus(err, http.StatusUnauthorized) {
+		return err
+	}
+	return nil
 }
 
 func (s *Server) userAllowed(username string) bool {
