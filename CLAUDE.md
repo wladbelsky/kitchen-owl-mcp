@@ -99,6 +99,15 @@ Verified against backend v128 (commit fce44b6e, 2026-11-30) and the e2e suite.
   - every item needs `description` and `optional`, or the request returns 500;
   - a given `items` list or `tags` list **replaces** the existing one.
 - **Recipe search** returns at most 10 results.
+- **Ingredient pills** (frontend only; the backend stores plain Markdown). Documented in upstream
+  `docs/docs/Tips-&-Tricks/markdown.md`, implemented in `kitchenowl/lib/helpers/recipe_item_markdown_extension.dart`.
+  - `@name` in the description renders that recipe ingredient with its amount; `@name{300 g}` overrides the amount
+    for that spot and is scaled with the servings. Cooking mode lists each step's ingredients from its pills.
+  - Syntax: regex `@([^ \n.()\\/?*+,!%$#@^;:"=~{]+)({([^}]*)})?`. `_` stands for a space and matching is
+    case-insensitive. The name must be one of **this recipe's** ingredients, compared after upstream strips
+    `.()\/?*+,!%#@;:"=~{` from ingredient names; otherwise it is plain text.
+  - Single braces: the `{{300g}}` in the backend's LLM prompt is f-string escaping.
+  - `savedRecipe` (`internal/tools/pills.go`) reports unmatched `@…` references as `unmatched_ingredient_refs`.
 - **Scrape:**
   - `POST /api/household/{h}/recipe/scrape {url}` returns `{recipe, items: {originalLine: item|null}}` and saves nothing.
   - An unsupported site returns 400 `Unsupported website`.

@@ -63,6 +63,13 @@ Example prompts:
 > *"I paid 54.20 for groceries, split it with Anna."* · *"Who owes whom?"*
 > *"Merge the 'картошка' item into 'Картофель'."*
 
+### Ingredient pills in instructions
+
+KitchenOwl renders `@ingredient_name` in a recipe's Markdown description as a pill showing that ingredient and its
+amount (`_` for spaces, case-insensitive), and `@ingredient_name{300 g}` with a different amount for that step.
+Claude is told to use them, and recipe tools report `@…` references that match none of the recipe's ingredients
+in `unmatched_ingredient_refs`, because the apps show those as plain text.
+
 ### Why not KitchenOwl's built-in MCP endpoint?
 
 Recent KitchenOwl versions can expose an MCP endpoint at `/mcp` if you set `KITCHENOWL_MCP_ENABLED=true`.

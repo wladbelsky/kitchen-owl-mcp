@@ -145,7 +145,7 @@ type recipeIDIn struct {
 }
 
 type recipeFields struct {
-	Description string       `json:"description,omitempty" jsonschema:"instructions / steps in Markdown (KitchenOwl renders Markdown). Numbered steps work well"`
+	Description string       `json:"description,omitempty" jsonschema:"instructions / steps in Markdown (KitchenOwl renders Markdown). Numbered steps work well. Reference this recipe's ingredients with @name (name lowercase, _ for spaces, e.g. @куриный_бульон): the app shows the ingredient with its amount; @name{300 g} shows another amount for that step (scaled with servings)"`
 	Ingredients []Ingredient `json:"ingredients,omitempty" jsonschema:"ingredients; on update this REPLACES the whole ingredient list"`
 	Tags        []string     `json:"tags,omitempty" jsonschema:"tag names, created if missing (e.g. 'dinner', 'vegetarian'); on update this REPLACES all tags"`
 	Time        *int         `json:"time_minutes,omitempty" jsonschema:"total time in minutes"`
@@ -276,6 +276,10 @@ func notSaved(needs []choice) map[string]any {
 func savedRecipe(r *kitchenowl.Recipe, notes *catalogNotes) map[string]any {
 	out := map[string]any{"saved": true, "recipe": toRecipeOut(r)}
 	notes.apply(out)
+	if bad := unmatchedPills(r.Description, r.Items); len(bad) > 0 {
+		out["unmatched_ingredient_refs"] = bad
+		out["ingredient_ref_hint"] = pillHint
+	}
 	return out
 }
 
@@ -336,7 +340,8 @@ func (t *toolset) registerRecipes(s *mcp.Server) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "create_recipe",
-		Description: "Create a recipe in KitchenOwl. Put instructions in `description` (Markdown). " +
+		Description: "Create a recipe in KitchenOwl. Put instructions in `description` (Markdown); mention ingredients " +
+			"there as @name or @name{amount} (see the description field) so the app shows them as ingredient pills. " +
 			"Each ingredient is a catalog item name plus a description holding the quantity, e.g. {name: 'Мука', description: '200 g'}. " +
 			"Ingredient names must exist in the household's item catalog (its language); unknown names make the call return " +
 			"needs_choice with similar items and nothing is saved: retry with exact candidate names or new_item=true + icon. " +
