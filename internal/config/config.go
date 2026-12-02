@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,8 +63,35 @@ const (
 )
 
 // DefaultRedirectHosts are the redirect URI hosts accepted for dynamically
-// registered clients: claude.ai / Claude apps and loopback (Claude Code).
-var DefaultRedirectHosts = []string{"claude.ai", "claude.com", "localhost", "127.0.0.1", "[::1]"}
+// registered (DCR) and metadata-document (CIMD) clients: the hosted MCP
+// connectors of popular assistants plus loopback for local clients. Only https
+// is accepted on them (http only on loopback). Callback URLs as reported
+// (2026-12, see README "Supported clients"):
+var DefaultRedirectHosts = []string{
+	// Claude (claude.ai, apps): https://claude.ai/api/mcp/auth_callback
+	"claude.ai", "claude.com",
+	// ChatGPT: https://chatgpt.com/connector_platform_oauth_redirect or
+	// https://chatgpt.com/connector/oauth/{callback_id}
+	"chatgpt.com",
+	// Grok: https://grok.com/connectors-oauth-exchange-code/
+	"grok.com",
+	// Mistral Le Chat: https://callback.mistral.ai/v1/integrations_auth/oauth2_callback
+	"callback.mistral.ai",
+	// Perplexity: https://www.perplexity.ai/rest/connections/oauth_callback (+ enterprise.)
+	"www.perplexity.ai", "enterprise.perplexity.ai",
+	// Gemini app: https://oauth-redirect{,-sandbox,-test}.googleusercontent.com/{r,a}/<id>;
+	// it registers all six URIs in one DCR request, so every host must be allowed
+	"oauth-redirect.googleusercontent.com", "oauth-redirect-sandbox.googleusercontent.com",
+	"oauth-redirect-test.googleusercontent.com",
+	// Gemini Enterprise: https://vertexaisearch.cloud.google.com/oauth-redirect
+	"vertexaisearch.cloud.google.com",
+	// Microsoft Copilot Studio: https://global.consent.azure-apim.net/redirect/...
+	"global.consent.azure-apim.net",
+	// VS Code (web) and Cursor (web / cloud agents)
+	"vscode.dev", "cursor.com", "www.cursor.com",
+	// loopback: Claude Code, Codex, Gemini CLI, Cursor/VS Code/Windsurf desktop
+	"localhost", "127.0.0.1", "[::1]",
+}
 
 // Load reads the configuration from the process environment.
 func Load(mode Mode) (*Config, error) { return LoadFrom(mode, os.Getenv) }
@@ -96,6 +124,8 @@ func LoadFrom(mode Mode, getenv func(string) string) (*Config, error) {
 	if len(c.AllowedRedirectHosts) == 0 {
 		c.AllowedRedirectHosts = DefaultRedirectHosts
 	}
+	// OAUTH_EXTRA_REDIRECT_HOSTS adds hosts without repeating the whole list
+	c.AllowedRedirectHosts = append(slices.Clone(c.AllowedRedirectHosts), splitList(getenv("OAUTH_EXTRA_REDIRECT_HOSTS"))...)
 
 	var err error
 	if c.DefaultHousehold, err = intEnv(getenv, "KITCHENOWL_DEFAULT_HOUSEHOLD", 0); err != nil {

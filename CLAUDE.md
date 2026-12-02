@@ -44,6 +44,17 @@ OAuth (`internal/oauth`):
 
 - **Registration:** DCR at `/oauth/register`. CIMD applies when `client_id` is an https URL; it is fetched only
   from allow-listed, non-loopback hosts and cached for 10 minutes. A static client comes from `OAUTH_CLIENT_ID`/`OAUTH_CLIENT_SECRET`.
+- **Hosted assistants** (`config.DefaultRedirectHosts`, README "Other assistants"; checked 2026-12-02 against
+  vendor docs fetched with curl):
+  - ChatGPT CIMD `https://chatgpt.com/oauth/client.json` declares `"token_endpoint_auth_method":"private_key_jwt"`
+    (and lists `none`). We accept it as a public client and don't verify assertions; rejecting it broke ChatGPT.
+  - Gemini registers six redirect URIs (3 googleusercontent hosts × `/r/`, `/a/`) in one DCR request, so one
+    missing host rejects all.
+  - Grok's DCR redirect is `https://grok.com/connectors-oauth-exchange-code/`; a missing host shows up in Grok
+    only as "Connection failed".
+  - Le Chat's callback (`callback.mistral.ai`) comes from third-party reports; Mistral's help page returned 404.
+  - Gemini Enterprise needs a manual client id/secret (our static client).
+  - `OAUTH_EXTRA_REDIRECT_HOSTS` appends to the list, because `OAUTH_ALLOWED_REDIRECT_HOSTS` replaces it.
 - **`/oauth/authorize` GET:** validates the request, sets a CSRF cookie (HMAC-derived double submit) and renders the sign-in form.
 - **`/oauth/authorize` POST:** re-validates the hidden fields, then:
   1. Logs in to KitchenOwl (`POST /api/auth`).

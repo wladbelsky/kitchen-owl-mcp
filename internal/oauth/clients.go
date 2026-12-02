@@ -50,6 +50,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, u := range req.RedirectURIs {
 		if err := s.checkRedirectHost(u); err != nil {
+			// logged so operators can see which host a new client needs (clients often only say "connection failed")
+			s.log.Warn("client registration rejected", "client_name", truncate(req.ClientName, 100), "redirect_uri", truncate(u, 300), "err", err)
 			writeOAuthError(w, &oauthError{Code: "invalid_redirect_uri", Description: err.Error(), status: http.StatusBadRequest})
 			return
 		}
@@ -219,7 +221,14 @@ func (s *Server) metadataDocumentClient(ctx context.Context, clientID string) (*
 	if doc.ClientID != clientID {
 		return nil, errors.New("client metadata document client_id does not match its URL")
 	}
-	if doc.AuthMethod != "" && doc.AuthMethod != "none" {
+	// Hosted clients (e.g. ChatGPT) may declare private_key_jwt. We don't verify
+	// client assertions and treat every metadata-document client as public: the
+	// redirect URIs come from the client's own https document on an allow-listed
+	// host and PKCE is mandatory, which is what protects the code. Shared-secret
+	// methods are forbidden in metadata documents, so those are rejected.
+	switch doc.AuthMethod {
+	case "", "none", "private_key_jwt":
+	default:
 		return nil, fmt.Errorf("client metadata token_endpoint_auth_method %q is not supported", doc.AuthMethod)
 	}
 	if len(doc.RedirectURIs) == 0 {
