@@ -155,6 +155,27 @@ claude mcp add --transport http kitchenowl https://mcp.example.com/mcp \
   --header "Authorization: Bearer $MCP_API_TOKEN"
 ```
 
+### Other assistants
+
+Any MCP client that does OAuth with dynamic client registration or a client ID metadata document can connect
+with the same URL. The redirect hosts of these assistants are allowed out of the box
+(`OAUTH_ALLOWED_REDIRECT_HOSTS`):
+
+| Client | Redirect URI | Registration |
+|---|---|---|
+| ChatGPT | `https://chatgpt.com/connector_platform_oauth_redirect` or `https://chatgpt.com/connector/oauth/{id}` | CIMD (`https://chatgpt.com/oauth/client.json`, declares `private_key_jwt`), or DCR |
+| Grok | `https://grok.com/connectors-oauth-exchange-code/` | DCR |
+| Gemini app | `https://oauth-redirect{,-sandbox,-test}.googleusercontent.com/{r,a}/…` | DCR (all six URIs at once) |
+| Gemini Enterprise | `https://vertexaisearch.cloud.google.com/oauth-redirect` | manual: set `OAUTH_CLIENT_ID`/`OAUTH_CLIENT_SECRET` |
+| Le Chat (Mistral) | `https://callback.mistral.ai/v1/integrations_auth/oauth2_callback` | DCR |
+| Perplexity | `https://www.perplexity.ai/rest/connections/oauth_callback` (`enterprise.` for Enterprise) | DCR |
+| Copilot Studio | `https://global.consent.azure-apim.net/redirect/…` | DCR |
+| VS Code, Cursor, Windsurf, Codex, Gemini CLI | loopback (`http://127.0.0.1:…`, `http://localhost:…`); VS Code web `https://vscode.dev/redirect`, Cursor web `https://www.cursor.com/…` | DCR |
+
+Only Claude and Claude Code are tested end to end. The other URIs come from vendor documentation (ChatGPT,
+Grok, Gemini, Perplexity) or, for the rest, from third-party integration reports, checked in December 2026. If a client reports a redirect error, the
+server logs `client registration rejected` with the `redirect_uri`; add its host with `OAUTH_EXTRA_REDIRECT_HOSTS`.
+
 ### Local stdio (no server, no network exposure)
 
 ```bash
@@ -181,8 +202,11 @@ Details of the OAuth implementation:
 - **Disconnecting:** a client that calls the revocation endpoint ends the connection together with its
   KitchenOwl token. Connections that go unused longer than the refresh-token lifetime (30 days by default) are
   cleaned up and their KitchenOwl tokens revoked automatically. You can also revoke the token in KitchenOwl.
-- **Redirect URIs:** dynamically registered clients may only use redirect URIs on `OAUTH_ALLOWED_REDIRECT_HOSTS`
-  (default `claude.ai`, `claude.com` and loopback).
+- **Redirect URIs:** dynamically registered and metadata-document clients may only use https redirect URIs on
+  `OAUTH_ALLOWED_REDIRECT_HOSTS` (by default the assistants listed in [Other assistants](#other-assistants)),
+  or http on loopback. Each registered client must then use exactly the URIs it registered.
+- **Client authentication:** clients are public and protected by mandatory PKCE. A metadata document that
+  declares `private_key_jwt` (ChatGPT) is accepted, but its client assertion is not verified.
 - **Restricting users:** `OAUTH_ALLOWED_USERS` limits which KitchenOwl usernames may connect.
 - **Login protection:** login attempts are rate-limited per IP. The form is CSRF-protected and cannot be framed.
 
@@ -202,7 +226,8 @@ All settings are environment variables. Secrets also accept a `*_FILE` variant f
 | `MCP_SECRET_KEY` | — | ≥ 32 characters. Encrypts stored KitchenOwl tokens and signs forms. **Changing it invalidates all connections.** |
 | `OAUTH_ENABLED` | auto | `true` when `MCP_PUBLIC_URL` and `MCP_SECRET_KEY` are set |
 | `OAUTH_ALLOWED_USERS` | (anyone) | Comma-separated KitchenOwl usernames allowed to connect |
-| `OAUTH_ALLOWED_REDIRECT_HOSTS` | `claude.ai,claude.com,localhost,127.0.0.1,[::1]` | Hosts allowed in client redirect URIs |
+| `OAUTH_ALLOWED_REDIRECT_HOSTS` | Claude, ChatGPT, Grok, Gemini, Le Chat, Perplexity, Copilot Studio, VS Code/Cursor web, loopback (see [Other assistants](#other-assistants)) | Hosts allowed in client redirect URIs. Replaces the default list. |
+| `OAUTH_EXTRA_REDIRECT_HOSTS` | — | Hosts added to the list above, e.g. a client not listed by default |
 | `OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET` | — | Optional pre-registered client |
 | `OAUTH_ACCESS_TOKEN_TTL` | `1h` | Access token lifetime |
 | `OAUTH_REFRESH_TOKEN_TTL` | `720h` | Refresh token lifetime, and the inactivity period after which a connection is cleaned up |
